@@ -17,6 +17,16 @@
   body { background: #f7f4ee; font-family: 'Segoe UI', system-ui, sans-serif; min-height: 100vh; }
   ruby { ruby-align: center; }
   ruby rt { font-size: 0.6em; color: #8a8478; line-height: 1; user-select: none; }
+  /* "Disable automatic furigana" mode (processed text only). The rt is always
+     rendered so the line never reflows; only its visibility flips. */
+  .furi-hover ruby rt { visibility: hidden; }
+  @media (hover: hover) { .furi-hover ruby:hover rt { visibility: visible; } } /* desktop: hover a word */
+  .furi-hover.furi-show ruby rt { visibility: visible; }                        /* while held / space */
+  /* Sticky hold-to-reveal bar: touch devices only (desktop uses hover + space) */
+  .furibar { display: none; }
+  @media (hover: none) { .furibar { display: flex; } }
+  .backtotop { bottom: 18px; }
+  @media (hover: none) { body.furibar-on .backtotop { bottom: 72px; } } /* lift star above the bar */
   /* Hide the browser's built-in clear (x) on type=search; we render our own */
   input[type="search"]::-webkit-search-cancel-button,
   input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
@@ -420,6 +430,7 @@ const REVIEW_MASTERED_KEY = "kanji-review-mastered"; // occasionally resurface m
 const COLOR_WORDS_KEY = "kanji-color-words"; // colour sentence words by their status
 const ZH_UNDERLINE = "#2f9e9e";  // teal: Chinese word underline (distinct from Japanese gold)
 const WIDE_READ_KEY = "kanji-wide-read";     // let the Read tab use more width on large screens
+const HIDE_FURI_KEY = "kanji-hide-furigana"; // hide furigana in processed text until hover/hold/space
 const READ_SIZE_KEY = "kanji-read-size";     // base font size (px) for processed Read text
 function loadReadSize() {
   const n = parseInt(localStorage.getItem(READ_SIZE_KEY), 10);
@@ -2263,7 +2274,8 @@ function BackToTop({ scrollRef }) {
     else el.scrollTo({ top: 0, behavior: 'smooth' });
   };
   return React.createElement('button', { onClick: toTop, title: 'Back to top', 'aria-label': 'Back to top',
-    style: { position:'fixed', right:18, bottom:18, zIndex:50,
+    className: 'backtotop',
+    style: { position:'fixed', right:18, zIndex:50,
       border:'none', background:'none', color:C.gold, cursor:'pointer',
       fontSize:38, lineHeight:1, padding:6,
       filter:'drop-shadow(0 1px 3px rgba(0,0,0,0.35))' } }, '★');
@@ -3084,7 +3096,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
 
 // -- Account screen - full page for sync ID management --------------------
 function AccountScreen({ onClose, onReset, onLogout, onExport, onDeleteAll, sessionSize, onSessionSize, masteryTarget, onMasteryTarget,
-    theme, onSetTheme, customAccent, customBase, onSetCustomColors, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
+    theme, onSetTheme, customAccent, customBase, onSetCustomColors, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, hideFurigana, onToggleHideFurigana, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
   const [userId, setUserIdState] = React.useState(getUserId());
   const [input, setInput] = React.useState('');
   const [copied, setCopied] = React.useState(false);
@@ -3272,6 +3284,21 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onDeleteAll, sess
       React.createElement('span', { style: { flexShrink: 0, width: 40, height: 23, borderRadius: 999,
         background: wideRead ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
         React.createElement('span', { style: { position: 'absolute', top: 2, left: wideRead ? 19 : 2,
+          width: 19, height: 19, borderRadius: '50%', background: 'white', transition: 'left .15s',
+          boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
+      )
+    ),
+    React.createElement('button', { onClick: onToggleHideFurigana,
+      style: { display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%',
+        padding: '12px 14px', borderRadius: 8, cursor: 'pointer', border: `1px solid ${C.line}`,
+        background: C.card, marginBottom: 24 } },
+      React.createElement('span', { style: { flex: 1, minWidth: 0 } },
+        React.createElement('span', { style: { fontSize: 14, fontWeight: 600, color: C.ink } }, 'Disable automatic furigana'),
+        React.createElement('span', { style: { fontSize: 12, color: C.muted, display: 'block', marginTop: 2, lineHeight: 1.5 } }, 'in processed text only: furigana stays hidden until you hover a word (desktop), hold Space, or hold the bar (phone)')
+      ),
+      React.createElement('span', { style: { flexShrink: 0, width: 40, height: 23, borderRadius: 999,
+        background: hideFurigana ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
+        React.createElement('span', { style: { position: 'absolute', top: 2, left: hideFurigana ? 19 : 2,
           width: 19, height: 19, borderRadius: '50%', background: 'white', transition: 'left .15s',
           boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
       )
@@ -4039,11 +4066,30 @@ function renderInline(text, renderRun, keyBase) {
   return parts.length ? parts : [renderRun(text, `${keyBase}-0`, false, false)];
 }
 
-function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents }) {
+function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana }) {
   const BASE = baseSize || 18;  // base font size; headings scale from it
   const [zhEntry, setZhEntry] = React.useState(null); // tapped Chinese word
   const [tocOpen, setTocOpen] = React.useState(false); // Contents collapsed by default
+  const [furiHeld, setFuriHeld] = React.useState(false); // reveal furigana while held/space
   const headingRefs = React.useRef({});                // key -> heading DOM node
+
+  // "Disable automatic furigana": while this text is on screen, flag the body so
+  // the Back-to-top star lifts above the hold bar, and on desktop let Space (held)
+  // reveal all furigana - matching the bar's press-and-hold behaviour.
+  React.useEffect(() => {
+    if (!hideFurigana) return;
+    document.body.classList.add('furibar-on');
+    const isTyping = () => { const t = document.activeElement; return t && /^(INPUT|TEXTAREA)$/.test(t.tagName); };
+    const down = (e) => { if (e.code === 'Space' && !isTyping()) { e.preventDefault(); setFuriHeld(true); } };
+    const up = (e) => { if (e.code === 'Space') setFuriHeld(false); };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    return () => {
+      document.body.classList.remove('furibar-on');
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+    };
+  }, [hideFurigana]);
   // Normalize to the { lines, blanks } shape, tolerating older shapes defensively.
   const blocks = (paras || []).map(p =>
     Array.isArray(p) ? { lines: p, blanks: 1 }
@@ -4148,8 +4194,10 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
             padding: '6px 10px', paddingLeft: 10 + (h.level - 1) * 18, fontSize: h.level > 1 ? 13 : 14 } }, h.label))
       )
     ),
-    React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`,
-      borderRadius: 10, padding: '18px 16px', display: 'flex', flexDirection: 'column' } },
+    React.createElement('div', {
+      className: hideFurigana ? ('furi-hover' + (furiHeld ? ' furi-show' : '')) : undefined,
+      style: { background: C.card, border: `1px solid ${C.line}`,
+        borderRadius: 10, padding: '18px 16px', display: 'flex', flexDirection: 'column' } },
       blocks.map((blk, i) =>
         React.createElement('div', { key: i, style: {
           fontSize: BASE, lineHeight: 2.4, color: C.ink,
@@ -4157,6 +4205,21 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
           blk.lines.map((line, j) => renderLine(line, `${i}-${j}`))
         )
       )
+    ),
+    hideFurigana && React.createElement('div', {
+      className: 'furibar',
+      onPointerDown: (e) => { e.preventDefault(); setFuriHeld(true); },
+      onPointerUp: () => setFuriHeld(false),
+      onPointerLeave: () => setFuriHeld(false),
+      onPointerCancel: () => setFuriHeld(false),
+      style: { position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 60,
+        alignItems: 'center', justifyContent: 'center', gap: 8, cursor: 'pointer',
+        userSelect: 'none', touchAction: 'none', padding: 13, fontSize: 14, fontWeight: 600,
+        WebkitBackdropFilter: 'blur(3px)', backdropFilter: 'blur(3px)',
+        borderTop: `1px solid ${C.line}`, transition: 'background .12s, color .12s',
+        background: furiHeld ? C.gold : 'rgba(237,233,224,0.96)', color: furiHeld ? '#fff' : C.ink } },
+      React.createElement('span', { style: { fontSize: 14, color: furiHeld ? '#fff' : C.gold } }, 'あ'),
+      React.createElement('span', null, 'Hold to show furigana')
     ),
     zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict })
   );
@@ -4201,7 +4264,7 @@ function ReadSaveDialog({ topics, initial, onCancel, onSave }) {
 
 function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
     library, history, historyN, onSaveToLibrary, onUpdateLibrary, onDeleteLibrary,
-    onDeleteHistory, onClearHistory, onLoadFromHistory, onPushHistory, onStudyFromText, onOpenDict, inUserDict, baseSize, wideRead,
+    onDeleteHistory, onClearHistory, onLoadFromHistory, onPushHistory, onStudyFromText, onOpenDict, inUserDict, baseSize, wideRead, hideFurigana,
     view, setView, openId, setOpenId, topicFilter, setTopicFilter }) {
   const [showSave, setShowSave] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -4489,7 +4552,7 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
                 fontSize: 16, lineHeight: 1.7, resize: 'vertical', outline: 'none', boxSizing: 'border-box',
                 background: C.card, color: C.ink } })
           )
-        : React.createElement(ProcessedText, { paras: toParas(openItem.text), onTapWord, onOpenDict, inUserDict, baseSize, showContents: true }),
+        : React.createElement(ProcessedText, { paras: toParas(openItem.text), onTapWord, onOpenDict, inUserDict, baseSize, showContents: true, hideFurigana }),
       showExport && React.createElement('div', {
         onClick: () => setShowExport(false),
         style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340,
@@ -4523,7 +4586,7 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
         smallBtn('Edit', reset, { color: C.ink }),
         smallBtn('Clear', clearAll)
       ),
-      React.createElement(ProcessedText, { paras: processed, onTapWord, onOpenDict, inUserDict, baseSize }),
+      React.createElement(ProcessedText, { paras: processed, onTapWord, onOpenDict, inUserDict, baseSize, hideFurigana }),
       showSave && React.createElement(ReadSaveDialog, { topics, onCancel: () => setShowSave(false),
         onSave: (meta) => {
           const newId = onSaveToLibrary({ ...meta, text: raw.trim() });
@@ -4729,6 +4792,8 @@ function App() {
   const [colorWords, setColorWordsState] = useState(() => localStorage.getItem(COLOR_WORDS_KEY) === 'on');
   const [wideRead, setWideReadState] = useState(() => localStorage.getItem(WIDE_READ_KEY) === 'on');
   const toggleWideRead = () => setWideReadState(v => { const next = !v; try { localStorage.setItem(WIDE_READ_KEY, next ? 'on' : 'off'); } catch {} return next; });
+  const [hideFurigana, setHideFuriganaState] = useState(() => localStorage.getItem(HIDE_FURI_KEY) === 'on');
+  const toggleHideFurigana = () => setHideFuriganaState(v => { const next = !v; try { localStorage.setItem(HIDE_FURI_KEY, next ? 'on' : 'off'); } catch {} return next; });
   const [readSize, setReadSizeState] = useState(loadReadSize);
   const setReadSize = (n) => { setReadSizeState(n); try { localStorage.setItem(READ_SIZE_KEY, String(n)); } catch {} };
   const [reviewMastered, setReviewMasteredState] = useState(() => localStorage.getItem(REVIEW_MASTERED_KEY) === 'on');
@@ -5355,6 +5420,7 @@ function App() {
       reviewMastered, onToggleReviewMastered:toggleReviewMastered,
       colorWords, onToggleColorWords:toggleColorWords,
       wideRead, onToggleWideRead:toggleWideRead,
+      hideFurigana, onToggleHideFurigana:toggleHideFurigana,
       readSize, onSetReadSize:setReadSize,
       historyN, onSetHistoryN:setHistoryN, historyMode, onSetHistoryMode:setHistoryMode,
       firstRun: !items }));
@@ -5477,7 +5543,7 @@ function App() {
         library, history, historyN,
         onSaveToLibrary:saveToLibrary, onUpdateLibrary:updateLibrary, onDeleteLibrary:deleteLibrary,
         onDeleteHistory:deleteHistory, onClearHistory:clearHistory,
-        onLoadFromHistory:loadFromHistory, onPushHistory:pushHistory, onStudyFromText:studyFromText, onOpenDict:openDictionaryFor, inUserDict, baseSize:readSize, wideRead,
+        onLoadFromHistory:loadFromHistory, onPushHistory:pushHistory, onStudyFromText:studyFromText, onOpenDict:openDictionaryFor, inUserDict, baseSize:readSize, wideRead, hideFurigana,
         view:readView, setView:setReadView, openId:readOpenId, setOpenId:setReadOpenId,
         topicFilter:readTopicFilter, setTopicFilter:setReadTopicFilter }),
       mode==='kanji' && React.createElement(KanjiMode, { items, onEditWord:setEditWordTarget, onPopupKanji:setKanjiPopup, search:dictSearch, setSearch:setDictSearch, returnTo:dictReturnRef.current, onReturn:returnFromDictionary, openKanjiChar:dictOpenKanji, onOpenKanjiDone:()=>setDictOpenKanji(null) })
