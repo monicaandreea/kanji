@@ -4212,12 +4212,15 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       onPointerUp: () => setFuriHeld(false),
       onPointerLeave: () => setFuriHeld(false),
       onPointerCancel: () => setFuriHeld(false),
+      onContextMenu: (e) => e.preventDefault(),   // stop long-press menu + its haptic buzz
       style: { position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 60,
+        // NOTE: no inline `display` - the .furibar CSS sets it (none on desktop, flex on touch)
         alignItems: 'center', justifyContent: 'center', gap: 8, cursor: 'pointer',
-        userSelect: 'none', touchAction: 'none', padding: 13, fontSize: 14, fontWeight: 600,
-        WebkitBackdropFilter: 'blur(3px)', backdropFilter: 'blur(3px)',
+        userSelect: 'none', WebkitUserSelect: 'none', MozUserSelect: 'none', msUserSelect: 'none',
+        WebkitTouchCallout: 'none', WebkitTapHighlightColor: 'transparent', touchAction: 'none',
+        padding: 13, fontSize: 14, fontWeight: 600,
         borderTop: `1px solid ${C.line}`, transition: 'background .12s, color .12s',
-        background: furiHeld ? C.gold : 'rgba(237,233,224,0.96)', color: furiHeld ? '#fff' : C.ink } },
+        background: furiHeld ? C.accent : C.paperDark, color: furiHeld ? '#fff' : C.ink } },
       React.createElement('span', { style: { fontSize: 14, color: furiHeld ? '#fff' : C.gold } }, 'あ'),
       React.createElement('span', null, 'Hold to show furigana')
     ),
