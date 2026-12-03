@@ -4072,6 +4072,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   const [tocOpen, setTocOpen] = React.useState(false); // Contents collapsed by default
   const [furiHeld, setFuriHeld] = React.useState(false); // reveal furigana while held/space
   const headingRefs = React.useRef({});                // key -> heading DOM node
+  const barRef = React.useRef(null);                   // the hold-to-reveal bar element
 
   // "Disable automatic furigana": while this text is on screen, flag the body so
   // the Back-to-top star lifts above the hold bar, and on desktop let Space (held)
@@ -4088,6 +4089,29 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       document.body.classList.remove('furibar-on');
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+    };
+  }, [hideFurigana]);
+
+  // Native (non-passive) touch listeners on the hold bar. React registers touch
+  // handlers as passive, so preventDefault there is ignored and Android still
+  // fires its long-press gesture (context menu + haptic buzz). Binding touchstart
+  // directly with { passive: false } lets us cancel that, while driving the
+  // reveal from the same events.
+  React.useEffect(() => {
+    const el = barRef.current;
+    if (!hideFurigana || !el) return;
+    const hold = (e) => { e.preventDefault(); setFuriHeld(true); };
+    const release = () => setFuriHeld(false);
+    const noMenu = (e) => e.preventDefault();
+    el.addEventListener('touchstart', hold, { passive: false });
+    el.addEventListener('touchend', release);
+    el.addEventListener('touchcancel', release);
+    el.addEventListener('contextmenu', noMenu);
+    return () => {
+      el.removeEventListener('touchstart', hold);
+      el.removeEventListener('touchend', release);
+      el.removeEventListener('touchcancel', release);
+      el.removeEventListener('contextmenu', noMenu);
     };
   }, [hideFurigana]);
   // Normalize to the { lines, blanks } shape, tolerating older shapes defensively.
@@ -4207,7 +4231,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       )
     ),
     hideFurigana && React.createElement('div', {
-      className: 'furibar',
+      className: 'furibar', ref: barRef,
       onPointerDown: (e) => { e.preventDefault(); setFuriHeld(true); },
       onPointerUp: () => setFuriHeld(false),
       onPointerLeave: () => setFuriHeld(false),
