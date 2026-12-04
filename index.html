@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ja">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
@@ -14,7 +14,14 @@
 <title>漢字 Practice</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: #f7f4ee; font-family: 'Segoe UI', system-ui, sans-serif; min-height: 100vh; }
+  /* Latin stays Segoe UI/system; CJK falls through to a JAPANESE font so that 、。
+     render bottom-left (Japanese) instead of centered (a Chinese font fallback,
+     common on Windows). The page is lang="ja"; Chinese runs opt into lang below. */
+  body { background: #f7f4ee; min-height: 100vh;
+    font-family: 'Segoe UI', system-ui, 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Yu Gothic', YuGothic, 'Yu Gothic UI', Meiryo, 'Noto Sans JP', sans-serif; }
+  /* Chinese-tagged runs (zh> / zh{…} / the Chinese dictionary) get a Chinese font,
+     where centered punctuation is correct. */
+  :lang(zh) { font-family: 'Segoe UI', system-ui, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif; }
   ruby { ruby-align: center; }
   ruby rt { font-size: 0.6em; color: #8a8478; line-height: 1; user-select: none; }
   /* "Disable automatic furigana" mode (processed text only). The rt is always
@@ -2078,7 +2085,9 @@ function TappableChinese({ sentence, onTapZh }) {
   const [ready, setReady] = React.useState(!!cedictData);
   React.useEffect(() => { if (!cedictData) initCedict().then(() => setReady(true)); }, []);
   const segs = React.useMemo(() => segmentChinese(sentence), [sentence, ready]);
-  return React.createElement('span', null,
+  // lang="zh-Hans" so the browser uses a Chinese font for these runs (correct
+  // punctuation placement) instead of the page's Japanese default.
+  return React.createElement('span', { lang: 'zh-Hans' },
     segs.map((s, i) => {
       if (!s.zh) return React.createElement('span', { key: i }, s.text);
       // Every Chinese word is tappable (underlined), like Japanese words — even if
