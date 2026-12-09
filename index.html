@@ -537,6 +537,7 @@ function applyTheme(name) {
 
 const PROGRESS_KEY = "kanji-progress-v1";
 const WORDS_KEY = "kanji-words-v1";
+const ZH_WORDS_KEY = "kanji-words-zh-v1"; // saved Chinese words (synced; separate list)
 
 // -- Config - fill these in after Supabase setup --------------------------
 const SUPABASE_URL = "https://scicjgxzbiptnjwsbyzv.supabase.co";
@@ -745,6 +746,9 @@ const STATUS_COLOR_KEY = { inlist: 'muted', studying: 'gold', mastered: 'correct
 // Module-level holder so TappableSentence can colour words without prop-drilling
 // through every intermediate component. Set by App when the setting is on.
 let _wordStatusMap = null;
+// Module-level save hook so ChineseWordPopup can add a Chinese word to the user's
+// list from anywhere (Read, Dictionary) without prop-drilling. Set by App.
+let _zhSave = null; // { has(word): bool, add(entry): void }
 
 
 
@@ -1228,7 +1232,7 @@ function initCedict() {
     let db = null;
     try { db = await idbOpen(); } catch {}
     if (db) {
-      const cached = await idbGet(db, 'cedict-v4');
+      const cached = await idbGet(db, 'cedict-v5');
       if (cached && cached.simp) { cedictData = cached; return true; }
     }
     try {
@@ -1237,8 +1241,8 @@ function initCedict() {
       const json = await res.json();
       cedictData = json;
       if (db) {
-        idbSet(db, 'cedict-v4', json);
-        idbDel(db, 'cedict-v1'); idbDel(db, 'cedict-v2'); idbDel(db, 'cedict-v3'); // free stale copies (~15MB each)
+        idbSet(db, 'cedict-v5', json);
+        idbDel(db, 'cedict-v1'); idbDel(db, 'cedict-v2'); idbDel(db, 'cedict-v3'); idbDel(db, 'cedict-v4'); // free stale copies (~15MB each)
       }
       return true;
     } catch (e) { cedictData = { simp: {}, meaning: {} }; return false; }
@@ -1258,6 +1262,43 @@ function _cedictEntry(simp) {
   const row = cedictData && cedictData.simp[simp];
   if (!row) return null;
   return { simp, pinyin: row[0], defs: row[1], trad: row[2] || '' };
+}
+// kanji (often a traditional form, e.g. 時) -> its simplified character (时),
+// built from the single-character CC-CEDICT entries and their traditional field.
+let _tradToSimp = null;
+function tradToSimpMap() {
+  if (_tradToSimp) return _tradToSimp;
+  _tradToSimp = {};
+  if (cedictData) for (const s in cedictData.simp) {
+    if (s.length !== 1) continue;
+    const t = cedictData.simp[s][2];
+    if (t && t.length === 1 && t !== s && !(t in _tradToSimp)) _tradToSimp[t] = s;
+  }
+  return _tradToSimp;
+}
+function kanjiToSimp(ch) {
+  if (!cedictData) return ch;
+  if (cedictData.simp[ch]) return ch;        // already a simplified headword
+  return tradToSimpMap()[ch] || ch;
+}
+// Chinese words containing a simplified character, for the dictionary's "Words
+// with" CN view. Skips the bare character and variant/surname entries; shorter
+// (usually more common) words first. Cached per character.
+const _zhWordsWithCache = {};
+function chineseWordsWith(simpChar, limit) {
+  if (!cedictData || !simpChar) return [];
+  if (_zhWordsWithCache[simpChar]) return _zhWordsWithCache[simpChar];
+  const out = [];
+  for (const w in cedictData.simp) {
+    if (w.length < 2 || w.indexOf(simpChar) < 0) continue;
+    const d0 = (cedictData.simp[w][1] && cedictData.simp[w][1][0]) || '';
+    if (/variant of|old variant|surname/i.test(d0)) continue;
+    out.push(w);
+  }
+  out.sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+  const res = out.slice(0, limit || 60).map(w => _cedictEntry(w));
+  _zhWordsWithCache[simpChar] = res;
+  return res;
 }
 // Look up the Chinese for a Japanese word. Returns { same, pivot: [...] }.
 // `same` = the exact-characters Chinese entry (reliable) or null.
@@ -1676,7 +1717,7 @@ function KanjiChinese({ char }) {
   const [zh, setZh] = React.useState(null);
   React.useEffect(() => {
     let alive = true;
-    initCedict().then(() => { if (alive) setZh(_cedictEntry(char)); });
+    initCedict().then(() => { if (alive) setZh(_cedictEntry(char) || _cedictEntry(kanjiToSimp(char))); });
     return () => { alive = false; };
   }, [char]);
   if (!zh) return null;
@@ -1718,10 +1759,13 @@ function findTextsWithWord(word, library, cb) {
 
 function KanjiInfoCard({ char }) {
   const [info, setInfo] = React.useState(undefined); // undefined=loading, null=failed
+  const [zhMissing, setZhMissing] = React.useState(false);
   React.useEffect(() => {
     let alive = true;
-    setInfo(undefined);
+    setInfo(undefined); setZhMissing(false);
     fetchKanjiInfo(char).then(d => { if (alive) setInfo(d); });
+    // Does CEDICT have this character (directly or via its simplified form)?
+    initCedict().then(() => { if (alive) setZhMissing(!(_cedictEntry(char) || _cedictEntry(kanjiToSimp(char)))); });
     return () => { alive = false; };
   }, [char]);
 
@@ -1731,7 +1775,6 @@ function KanjiInfoCard({ char }) {
       React.createElement(StrokeOrder, { word: char })
     ),
     info === undefined && React.createElement('div', { style: { textAlign: 'center', color: C.muted, fontSize: 13, padding: '12px' } }, 'Loading dictionary…'),
-    info === null && React.createElement('div', { style: { textAlign: 'center', color: C.muted, fontSize: 13, padding: '12px' } }, 'No dictionary entry found.'),
     info && React.createElement('div', { style: { fontSize: 14, color: C.ink } },
       info.meanings && info.meanings.length > 0 && React.createElement('div', { style: { marginBottom: 10 } },
         React.createElement('div', { style: { fontSize: 11, color: C.muted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 2 } }, 'Meanings'),
@@ -1745,13 +1788,16 @@ function KanjiInfoCard({ char }) {
         React.createElement('div', { style: { fontSize: 11, color: C.muted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 2 } }, 'On readings'),
         React.createElement('div', null, info.on_readings.join('、'))
       ),
-      React.createElement(KanjiChinese, { char }),
       React.createElement('div', { style: { display: 'flex', gap: 16, marginTop: 6, fontSize: 12, color: C.muted } },
         info.stroke_count != null && React.createElement('span', null, `${info.stroke_count} strokes`),
         info.grade != null && React.createElement('span', null, `Grade ${info.grade}`),
         info.jlpt != null && React.createElement('span', null, `JLPT N${info.jlpt}`)
       )
-    )
+    ),
+    // Chinese section renders on its own (from CEDICT), so Chinese-only characters
+    // that kanjiapi doesn't know still show their pinyin + meaning.
+    React.createElement(KanjiChinese, { char }),
+    (info === null && zhMissing) && React.createElement('div', { style: { textAlign: 'center', color: C.muted, fontSize: 13, padding: '12px' } }, 'No dictionary entry found.')
   );
 }
 
@@ -2121,6 +2167,8 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict }) {
   // Resolve any character-level Japanese misses from kanjiapi.dev (live), merging
   // the results in so single kanji like 去 (not a JMdict word) still get a meaning.
   const [charFills, setCharFills] = React.useState({});
+  const [added, setAdded] = React.useState(false);
+  React.useEffect(() => { setAdded(false); }, [entry && entry.simp]);
   React.useEffect(() => {
     if (!entry) return;
     const base = japaneseFor(entry.simp, entry.trad);
@@ -2182,6 +2230,18 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict }) {
       (entry.defs && entry.defs.length)
         ? React.createElement('div', { style: { fontSize: 15, color: C.ink, lineHeight: 1.6 } }, entry.defs.join('; '))
         : React.createElement('div', { style: { fontSize: 14, color: C.muted, fontStyle: 'italic' } }, 'No dictionary entry found.'),
+      // Add-to-words: save this Chinese word to the user's 中文 list (if available).
+      (() => {
+        if (!_zhSave || !entry.pinyin || !(entry.defs && entry.defs.length)) return null;
+        const saved = added || _zhSave.has(entry.simp);
+        return React.createElement('button', {
+          onClick: () => { if (!saved && _zhSave) { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs }); setAdded(true); } },
+          disabled: saved,
+          style: { marginTop: 14, width: '100%', padding: '9px', borderRadius: 9, fontWeight: 600, fontSize: 13.5,
+            cursor: saved ? 'default' : 'pointer', border: saved ? `1px solid ${C.line}` : 'none',
+            background: saved ? C.card : C.accent, color: saved ? C.muted : 'white' } },
+          saved ? '✓ In 中文 words' : '＋ Add to words');
+      })(),
       jp && React.createElement('div', { style: { marginTop: 14, paddingTop: 12, borderTop: `1px solid ${C.line}` } },
         jp.whole && React.createElement('div', { style: { marginBottom: jp.chars ? 12 : 0 } },
           React.createElement('div', { style: { fontSize: 11, color: C.gold, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE'),
@@ -4701,6 +4761,10 @@ function KanjiMode({ items, onTapWord, onEditWord, onPopupKanji, search: searchP
   const search = searchProp !== undefined ? searchProp : searchLocal;
   const setSearch = setSearchProp || setSearchLocal;
   const [selected, setSelected] = useState(null);
+  const [wordsLang, setWordsLang] = useState('ja');   // "Words with" JP/CN toggle
+  const [zhPopup, setZhPopup] = useState(null);        // tapped Chinese word
+  const [cedReady, setCedReady] = useState(!!cedictData);
+  React.useEffect(() => { if (!cedictData) initCedict().then(() => setCedReady(true)); }, []);
   const scrollRef = React.useRef(0);
 
   // Remember scroll position when opening a detail; restore it when going back.
@@ -4725,6 +4789,14 @@ function KanjiMode({ items, onTapWord, onEditWord, onPopupKanji, search: searchP
   }, [items]);
 
   const allKanji = Object.keys(kanjiMap).sort((a,b) => kanjiMap[b].length - kanjiMap[a].length);
+
+  // When a character is opened, default the Words-with toggle: Japanese if you
+  // have words for it, otherwise Chinese when the dictionary has Chinese words.
+  React.useEffect(() => {
+    if (!selected || !cedReady) return;
+    const hasJp = (kanjiMap[selected] || []).length > 0;
+    setWordsLang(hasJp ? 'ja' : (chineseWordsWith(kanjiToSimp(selected), 1).length ? 'zh' : 'ja'));
+  }, [selected, cedReady]);
   const q = search.trim();
   // Pull out every distinct kanji char in the query. Paste a whole sentence and
   // it shows a tile for each kanji that appears in your saved words (others are
@@ -4735,8 +4807,12 @@ function KanjiMode({ items, onTapWord, onEditWord, onPopupKanji, search: searchP
     filtered = allKanji;
   } else if (queryKanji.length > 0) {
     const want = new Set(queryKanji);
-    // keep grid order (by frequency), restricted to the kanji in the query
-    filtered = allKanji.filter(k => want.has(k));
+    // kanji from your words first (grid order), then any other searched character
+    // so you can look up a hanzi you haven't saved (opens its dictionary entry).
+    const inWords = allKanji.filter(k => want.has(k));
+    const inSet = new Set(inWords);
+    const extra = queryKanji.filter(k => !inSet.has(k));
+    filtered = [...inWords, ...extra];
   } else {
     // no kanji typed (e.g. kana/romaji) → fall back to substring match
     filtered = allKanji.filter(k => k.includes(q));
@@ -4748,6 +4824,10 @@ function KanjiMode({ items, onTapWord, onEditWord, onPopupKanji, search: searchP
     // If we were sent straight here from a text (single-kanji lookup), "back"
     // returns to that text directly rather than dropping onto the dictionary grid.
     const cameFromText = !!returnTo;
+    const simpCh = cedReady ? kanjiToSimp(selected) : selected;
+    const zhWords = cedReady ? chineseWordsWith(simpCh, 60) : [];
+    const hasZh = zhWords.length > 0;
+    const lang = hasZh ? wordsLang : 'ja';
     return React.createElement('div', { style:{ display:'flex', flexDirection:'column', gap:16 } },
       React.createElement('button', { onClick: cameFromText ? onReturn : backToGrid,
         style:{ ...btn(C.card,C.ink), border:`1px solid ${C.line}`, flex:'unset', alignSelf:'flex-start', padding:'6px 14px' } },
@@ -4757,23 +4837,44 @@ function KanjiMode({ items, onTapWord, onEditWord, onPopupKanji, search: searchP
       ),
       React.createElement('div', null,
         React.createElement('div', { style:{ fontSize:12, color:C.muted, textTransform:'uppercase', letterSpacing:1, marginBottom:8 } },
-          `Words with ${selected} (${words.length})`),
-        React.createElement('div', { style:{ display:'flex', flexDirection:'column', gap:6 } },
-          words.map(w => React.createElement('div', { key:w.id,
-            style:{ display:'flex', alignItems:'center', gap:12, background:C.card,
-              borderRadius:8, padding:'10px 14px', border:`1px solid ${C.line}` }},
-            React.createElement('div', { style:{ fontSize:22, fontWeight:700, color:C.ink, minWidth:44 } },
-              React.createElement(TappableKanji, { text:w.word, onTapKanji:(onPopupKanji || openKanji) })),
-            React.createElement('div', { onClick:()=>onEditWord && onEditWord(w),
-              title:'Tap to edit',
-              style:{ flex:1, minWidth:0, cursor:onEditWord?'pointer':'default' } },
-              React.createElement('div', { style:{ fontSize:12, color:C.muted } },
-                React.createElement(KanaReading, { word:w.word, fallback:w.reading })),
-              React.createElement('div', { style:{ fontSize:13, color:C.ink, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } }, w.meanings[0])
+          hasZh ? 'Words with' : `Words with ${selected} (${words.length})`),
+        // JP / CN toggle — only when the character has Chinese words.
+        hasZh && React.createElement('div', { style:{ display:'flex', gap:6, marginBottom:10 } },
+          [['ja', '日本語', words.length], ['zh', '中文', zhWords.length]].map(([k, label, n]) =>
+            React.createElement('button', { key:k, onClick:()=>setWordsLang(k),
+              style:{ padding:'5px 12px', borderRadius:7, fontSize:12.5, fontWeight:600, cursor:'pointer',
+                border:`1px solid ${lang===k?C.accent:C.line}`, background: lang===k?C.accent:C.card, color: lang===k?'white':C.ink } },
+              `${label} (${n})`))
+        ),
+        lang === 'zh'
+          ? React.createElement('div', { style:{ display:'flex', flexDirection:'column', gap:6 } },
+              zhWords.map(e => React.createElement('div', { key:e.simp, onClick:()=>setZhPopup(e),
+                style:{ display:'flex', alignItems:'center', gap:12, background:C.card,
+                  borderRadius:8, padding:'10px 14px', border:`1px solid ${C.line}`, cursor:'pointer' }},
+                React.createElement('div', { style:{ fontSize:22, fontWeight:700, color:C.ink, minWidth:44 } }, e.simp),
+                React.createElement('div', { style:{ flex:1, minWidth:0 } },
+                  React.createElement('div', { style:{ fontSize:12, color:C.accent } }, e.pinyin),
+                  React.createElement('div', { style:{ fontSize:13, color:C.ink, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } }, (e.defs||[]).slice(0,2).join('; '))
+                )
+              ))
             )
-          ))
-        )
-      )
+          : React.createElement('div', { style:{ display:'flex', flexDirection:'column', gap:6 } },
+              words.map(w => React.createElement('div', { key:w.id,
+                style:{ display:'flex', alignItems:'center', gap:12, background:C.card,
+                  borderRadius:8, padding:'10px 14px', border:`1px solid ${C.line}` }},
+                React.createElement('div', { style:{ fontSize:22, fontWeight:700, color:C.ink, minWidth:44 } },
+                  React.createElement(TappableKanji, { text:w.word, onTapKanji:(onPopupKanji || openKanji) })),
+                React.createElement('div', { onClick:()=>onEditWord && onEditWord(w),
+                  title:'Tap to edit',
+                  style:{ flex:1, minWidth:0, cursor:onEditWord?'pointer':'default' } },
+                  React.createElement('div', { style:{ fontSize:12, color:C.muted } },
+                    React.createElement(KanaReading, { word:w.word, fallback:w.reading })),
+                  React.createElement('div', { style:{ fontSize:13, color:C.ink, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } }, w.meanings[0])
+                )
+              ))
+            )
+      ),
+      zhPopup && React.createElement(ChineseWordPopup, { entry: zhPopup, onClose: () => setZhPopup(null) })
     );
   }
 
@@ -4803,8 +4904,80 @@ function KanjiMode({ items, onTapWord, onEditWord, onPopupKanji, search: searchP
             style:{ aspectRatio:'1', background:C.card, border:`1px solid ${C.line}`, borderRadius:8,
               cursor:'pointer', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', padding:4 }},
             React.createElement('div', { style:{ fontSize:28, fontWeight:700, color:C.ink, lineHeight:1 } }, k),
-            React.createElement('div', { style:{ fontSize:10, color:C.muted, marginTop:3 } }, `${kanjiMap[k].length} word${kanjiMap[k].length===1?'':'s'}`)
+            React.createElement('div', { style:{ fontSize:10, color:C.muted, marginTop:3 } },
+              (kanjiMap[k]||[]).length ? `${kanjiMap[k].length} word${kanjiMap[k].length===1?'':'s'}` : 'look up')
           ))
+        )
+  );
+}
+
+// The 中文 side of the Words tab: saved Chinese words, colour-coded by the same
+// status system as Japanese (new / studying / mastered). No sentences.
+function ChineseWordsMode({ items, progress, masteryTarget, onRemove, onAdd }) {
+  const [search, setSearch] = React.useState('');
+  const [addOpen, setAddOpen] = React.useState(false);
+  const [addInput, setAddInput] = React.useState('');
+  const [addErr, setAddErr] = React.useState('');
+  const [, setReady] = React.useState(!!cedictData);
+  React.useEffect(() => { if (!cedictData) initCedict().then(() => setReady(true)); }, []);
+
+  const statusOf = (it) => { const p = progress[it.id] || {}; if (wordMastered(p, masteryTarget)) return 'mastered'; if ((p.correct||0)+(p.wrong||0) > 0) return 'studying'; return 'inlist'; };
+  const studying = items.filter(it => statusOf(it) === 'studying').length;
+  const mastered = items.filter(it => statusOf(it) === 'mastered').length;
+  const fresh = items.filter(it => statusOf(it) === 'inlist').length;
+  const q = search.trim().toLowerCase();
+  const list = q ? items.filter(it => (it.word||'').includes(search.trim()) || (it.reading||'').toLowerCase().includes(q) || (it.meanings||[]).some(m => (m||'').toLowerCase().includes(q))) : items;
+
+  const doAdd = () => {
+    const w = addInput.trim();
+    if (!w) return;
+    if (items.some(it => it.word === w)) { setAddErr('Already saved.'); return; }
+    const e = _cedictEntry(w);
+    if (!e) { setAddErr('Not in the Chinese dictionary.'); return; }
+    onAdd({ word: w, reading: e.pinyin, meanings: e.defs });
+    setAddInput(''); setAddErr(''); setAddOpen(false);
+  };
+
+  return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+    React.createElement('div', { style: { display: 'flex', gap: 8 } },
+      [['Total', items.length, C.accent], ['Studying', studying, C.gold], ['Mastered', mastered, C.correct], ['New', fresh, C.muted]].map(([l, v, c]) =>
+        React.createElement('div', { key: l, style: { flex: 1, border: `1px solid ${C.line}`, background: C.card, borderRadius: 9, padding: '9px 4px', textAlign: 'center' } },
+          React.createElement('div', { style: { fontSize: 17, fontWeight: 700, color: c } }, v),
+          React.createElement('div', { style: { fontSize: 10, color: C.muted, marginTop: 1 } }, l)))
+    ),
+    React.createElement('div', { style: { display: 'flex', gap: 8 } },
+      React.createElement('input', { value: search, onChange: e => setSearch(e.target.value), placeholder: 'Search 中文 words…', type: 'search',
+        style: { flex: 1, padding: '9px 12px', borderRadius: 9, border: `1px solid ${C.line}`, fontSize: 13, outline: 'none', boxSizing: 'border-box', background: C.card, color: C.ink } }),
+      React.createElement('button', { onClick: () => { setAddOpen(o => !o); setAddErr(''); }, style: { ...btn(C.accent, 'white'), flex: 'unset', padding: '9px 14px' } }, '＋ Add')
+    ),
+    addOpen && React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, border: `1px solid ${C.line}`, background: C.card, borderRadius: 10, padding: 12 } },
+      React.createElement('div', { style: { display: 'flex', gap: 8 } },
+        React.createElement('input', { value: addInput, autoFocus: true, onChange: e => { setAddInput(e.target.value); setAddErr(''); }, onKeyDown: e => { if (e.key === 'Enter') doAdd(); }, placeholder: '汉字 (e.g. 你好)',
+          style: { flex: 1, padding: '9px 12px', borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 15, outline: 'none', boxSizing: 'border-box', background: C.paper, color: C.ink } }),
+        React.createElement('button', { onClick: doAdd, style: { ...btn(C.accent, 'white'), flex: 'unset', padding: '9px 14px' } }, 'Add')
+      ),
+      addErr && React.createElement('div', { style: { fontSize: 12, color: C.wrong } }, addErr),
+      React.createElement('div', { style: { fontSize: 11, color: C.muted } }, 'Pinyin and meaning come from the dictionary.')
+    ),
+    items.length === 0
+      ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, fontSize: 13, padding: '24px 0', lineHeight: 1.6 } }, 'No Chinese words yet. Tap a word while reading and choose "Add to words", or use ＋ Add.')
+      : React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          list.map(it => {
+            const st = statusOf(it);
+            const p = progress[it.id] || {};
+            const streak = wordMastered(p, masteryTarget) ? masteryTarget : (p.streak || 0);
+            return React.createElement('div', { key: it.id,
+              style: { display: 'flex', alignItems: 'center', gap: 10, background: C.card, border: `1px solid ${C.line}`, borderLeft: `4px solid ${C[STATUS_COLOR_KEY[st]]}`, borderRadius: 9, padding: '11px 13px' } },
+              React.createElement('div', { style: { flexShrink: 0 } },
+                React.createElement('span', { style: { fontSize: 18, fontWeight: 600, color: C.ink } }, it.word),
+                React.createElement('span', { style: { fontSize: 12, color: C.muted, marginLeft: 8 } }, it.reading)
+              ),
+              React.createElement('div', { style: { flex: 1, minWidth: 0, fontSize: 12.5, color: C.ink, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, (it.meanings||[]).slice(0, 2).join('; ')),
+              React.createElement('span', { style: { fontSize: 11, color: C.muted, fontWeight: 700, flexShrink: 0 } }, st === 'inlist' ? 'new' : `${streak}/${masteryTarget}`),
+              React.createElement('button', { onClick: () => onRemove(it.id), title: 'Remove',
+                style: { background: 'none', border: 'none', color: C.muted, cursor: 'pointer', fontSize: 15, flexShrink: 0, padding: '0 2px' } }, '✕')
+            );
+          })
         )
   );
 }
@@ -4812,6 +4985,16 @@ function KanjiMode({ items, onTapWord, onEditWord, onPopupKanji, search: searchP
 function App() {
   const [items, setItems] = useState(null);
   const [progress, setProgress] = useState({});
+  const [zhWords, setZhWords] = useState([]);           // saved Chinese words
+  const [wordsTabLang, setWordsTabLang] = useState('ja'); // Words tab 日本語/中文
+  const addZhWord = (entry) => setZhWords(prev => {
+    if (prev.some(x => x.word === entry.word)) return prev;
+    const next = [...prev, { id: `zh-${entry.word}-${Date.now()}`, word: entry.word, reading: entry.reading || '', meanings: entry.meanings || [], lang: 'zh', ts: Date.now() }];
+    storageSet(ZH_WORDS_KEY, next);
+    return next;
+  });
+  const removeZhWord = (id) => setZhWords(prev => { const next = prev.filter(x => x.id !== id); storageSet(ZH_WORDS_KEY, next); return next; });
+  useEffect(() => { _zhSave = { has: (w) => zhWords.some(x => x.word === w), add: (e) => addZhWord(e) }; }, [zhWords]);
   const [mode, setModeState] = useState(() => {
     const m = localStorage.getItem(MODE_KEY);
     return ['study','words','read','kanji'].includes(m) ? m : 'study';
@@ -5064,18 +5247,20 @@ function App() {
 
   useEffect(() => {
     (async () => {
-      const [savedProgress, savedWords, savedDeck, savedLibrary, savedHistory] = await Promise.all([
+      const [savedProgress, savedWords, savedDeck, savedLibrary, savedHistory, savedZhWords] = await Promise.all([
         storageGetPullOnly(PROGRESS_KEY),
         storageGetPullOnly(WORDS_KEY),
         storageGetPullOnly(DECK_KEY),
         storageGetPullOnly(LIBRARY_KEY),
         storageGetPullOnly(HISTORY_KEY),
+        storageGetPullOnly(ZH_WORDS_KEY),
       ]);
       if (savedProgress) setProgress(savedProgress);
       if (savedWords) setItems(savedWords);
       if (Array.isArray(savedDeck)) setActiveIds(savedDeck);
       if (Array.isArray(savedLibrary)) setLibrary(savedLibrary);
       if (Array.isArray(savedHistory)) setHistory(savedHistory);
+      if (Array.isArray(savedZhWords)) setZhWords(savedZhWords);
       setDeckLoaded(true);
       setReady(true);
     })();
@@ -5096,14 +5281,15 @@ function App() {
   const [syncNote, setSyncNote] = useState(null); // brief result note after a manual sync
   const [syncMismatch, setSyncMismatch] = useState(false); // drives the settings-icon badge
   const syncingRef = React.useRef(false);
-  const KEYS = [PROGRESS_KEY, WORDS_KEY, DECK_KEY, LIBRARY_KEY, HISTORY_KEY];
+  const KEYS = [PROGRESS_KEY, WORDS_KEY, DECK_KEY, LIBRARY_KEY, HISTORY_KEY, ZH_WORDS_KEY];
   const applyPulled = (vals) => {
-    const [p, w, d, lib, hist] = vals;
+    const [p, w, d, lib, hist, zw] = vals;
     if (p && p.value) setProgress(p.value);
     if (w && w.value) setItems(w.value);
     if (d && Array.isArray(d.value)) setActiveIds(d.value);
     if (lib && Array.isArray(lib.value)) setLibrary(lib.value);
     if (hist && Array.isArray(hist.value)) setHistory(hist.value);
+    if (zw && Array.isArray(zw.value)) setZhWords(zw.value);
   };
   const stampSync = () => {
     const now = Date.now();
@@ -5611,7 +5797,17 @@ function App() {
       mode==='study' && (deckEmpty
         ? React.createElement('div', { style:{ textAlign:'center', color:C.muted, padding:'40px 20px' } }, 'No active words. Add some in the Words tab.')
         : React.createElement(StudyMode, { items: reviewItem ? [reviewItem] : deck, progress, idx: reviewItem ? 0 : Math.min(deckIdx, deck.length-1), onAdvance:advanceDeck, onAnswer:handleAnswer, onCurrentWord:(id)=>{currentWordRef.current=id;}, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onEditWord:setEditWordTarget, furigana, onToggleFurigana:toggleFurigana, showStrokes, onToggleStrokes:toggleStrokes, showSentence, onToggleSentence:toggleSentence, studyTypes, pickRef:studyPickRef, isReview: !!reviewItem, onAddToStudying:()=>addToStudying(reviewItem.id), onContinueReview:continueReview })),
-      mode==='words' && React.createElement(WordsMode, { items, progress, onRemove:handleRemove, onAdd:handleAdd, onEdit:handleEdit, onMerge:handleMerge, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:wordsFilter, setFilter:setWordsFilter }),
+      mode==='words' && React.createElement(React.Fragment, null,
+        React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 14 } },
+          [['ja', '日本語'], ['zh', '中文']].map(([k, label]) =>
+            React.createElement('button', { key: k, onClick: () => setWordsTabLang(k),
+              style: { flex: 1, padding: '9px', borderRadius: 8, fontWeight: 600, fontSize: 14, cursor: 'pointer',
+                border: `2px solid ${wordsTabLang===k?C.accent:C.line}`, background: wordsTabLang===k?C.accent:C.card, color: wordsTabLang===k?'white':C.ink } }, label))
+        ),
+        wordsTabLang === 'zh'
+          ? React.createElement(ChineseWordsMode, { items: zhWords, progress, masteryTarget, onRemove: removeZhWord, onAdd: addZhWord })
+          : React.createElement(WordsMode, { items, progress, onRemove:handleRemove, onAdd:handleAdd, onEdit:handleEdit, onMerge:handleMerge, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:wordsFilter, setFilter:setWordsFilter })
+      ),
       mode==='read' && React.createElement(ReadMode, { onTapWord:setWordPopup,
         raw:readRaw, setRaw:setReadRaw, processed:readProcessed, setProcessed:setReadProcessed,
         library, history, historyN,
