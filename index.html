@@ -1228,7 +1228,7 @@ function initCedict() {
     let db = null;
     try { db = await idbOpen(); } catch {}
     if (db) {
-      const cached = await idbGet(db, 'cedict-v3');
+      const cached = await idbGet(db, 'cedict-v4');
       if (cached && cached.simp) { cedictData = cached; return true; }
     }
     try {
@@ -1237,8 +1237,8 @@ function initCedict() {
       const json = await res.json();
       cedictData = json;
       if (db) {
-        idbSet(db, 'cedict-v3', json);
-        idbDel(db, 'cedict-v1'); idbDel(db, 'cedict-v2'); // free stale copies (~15MB each)
+        idbSet(db, 'cedict-v4', json);
+        idbDel(db, 'cedict-v1'); idbDel(db, 'cedict-v2'); idbDel(db, 'cedict-v3'); // free stale copies (~15MB each)
       }
       return true;
     } catch (e) { cedictData = { simp: {}, meaning: {} }; return false; }
