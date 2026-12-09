@@ -24,11 +24,16 @@
   :lang(zh) { font-family: 'Segoe UI', system-ui, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif; }
   ruby { ruby-align: center; }
   ruby rt { font-size: 0.6em; color: #8a8478; line-height: 1; user-select: none; }
-  /* "Disable automatic furigana" mode (processed text only). The rt is always
-     rendered so the line never reflows; only its visibility flips. */
-  .furi-hover ruby rt { visibility: hidden; }
-  @media (hover: hover) { .furi-hover ruby:hover rt { visibility: visible; } } /* desktop: hover a word */
-  .furi-hover.furi-show ruby rt { visibility: visible; }                        /* while held / space */
+  /* "Disable automatic furigana / pinyin" (processed text only). rt is always
+     rendered so lines never reflow; only visibility flips. Japanese furigana is a
+     plain rt; Chinese pinyin is rt.py, so each can be hidden independently. When a
+     reading is revealed (held/Space) the container drops the hide class entirely. */
+  .furi-hide ruby rt:not(.py) { visibility: hidden; }
+  .pin-hide  ruby rt.py       { visibility: hidden; }
+  @media (hover: hover) {
+    .furi-hide ruby:hover rt:not(.py),
+    .pin-hide  ruby:hover rt.py { visibility: visible; } /* desktop: hover a word */
+  }
   /* Sticky hold-to-reveal bar: touch devices only (desktop uses hover + space) */
   .furibar { display: none; }
   @media (hover: none) { .furibar { display: flex; } }
@@ -438,6 +443,7 @@ const COLOR_WORDS_KEY = "kanji-color-words"; // colour sentence words by their s
 const ZH_UNDERLINE = "#2f9e9e";  // teal: Chinese word underline (distinct from Japanese gold)
 const WIDE_READ_KEY = "kanji-wide-read";     // let the Read tab use more width on large screens
 const HIDE_FURI_KEY = "kanji-hide-furigana"; // hide furigana in processed text until hover/hold/space
+const HIDE_PINYIN_KEY = "kanji-hide-pinyin"; // hide Chinese pinyin in saved texts until hover/hold/space
 const READ_SIZE_KEY = "kanji-read-size";     // base font size (px) for processed Read text
 function loadReadSize() {
   const n = parseInt(localStorage.getItem(READ_SIZE_KEY), 10);
@@ -2079,7 +2085,7 @@ function TappableSentence({ sentence, onTapWord, furigana = true, statusMap }) {
 
 // Renders a line of CHINESE text: segmented into words, each tappable to open
 // its CC-CEDICT definition. No furigana, no inline pinyin.
-function TappableChinese({ sentence, onTapZh }) {
+function TappableChinese({ sentence, onTapZh, pinyin }) {
   // Wait for the Chinese dictionary to load, then segment. Without this, an early
   // render before cedict is ready produces plain, un-tappable text.
   const [ready, setReady] = React.useState(!!cedictData);
@@ -2093,12 +2099,18 @@ function TappableChinese({ sentence, onTapZh }) {
       // Every Chinese word is tappable (underlined), like Japanese words — even if
       // no dictionary entry is found the popup will say so, rather than the word
       // being silently plain text.
-      return React.createElement('span', {
-        key: i,
-        onClick: () => onTapZh && onTapZh(_cedictEntry(s.text) || { simp: s.text, pinyin: '', defs: [] }),
-        // Distinct colour from Japanese (gold) so the two scripts read apart.
-        style: { cursor: 'pointer', borderBottom: `1px dotted ${ZH_UNDERLINE}`, paddingBottom: 1 }
-      }, s.text);
+      const entry = _cedictEntry(s.text);
+      const onTap = () => onTapZh && onTapZh(entry || { simp: s.text, pinyin: '', defs: [] });
+      // Distinct colour from Japanese (gold) so the two scripts read apart.
+      const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${ZH_UNDERLINE}`, paddingBottom: 1 };
+      // In saved texts, show the word's pinyin above it as a ruby (tone marks from
+      // CC-CEDICT). Visibility is governed by CSS, exactly like Japanese furigana.
+      const py = pinyin && entry && entry.pinyin ? entry.pinyin : null;
+      if (py) {
+        return React.createElement('ruby', { key: i, onClick: onTap, style: wordStyle },
+          s.text, React.createElement('rt', { className: 'py' }, py));
+      }
+      return React.createElement('span', { key: i, onClick: onTap, style: wordStyle }, s.text);
     })
   );
 }
@@ -3105,7 +3117,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
 
 // -- Account screen - full page for sync ID management --------------------
 function AccountScreen({ onClose, onReset, onLogout, onExport, onDeleteAll, sessionSize, onSessionSize, masteryTarget, onMasteryTarget,
-    theme, onSetTheme, customAccent, customBase, onSetCustomColors, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, hideFurigana, onToggleHideFurigana, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
+    theme, onSetTheme, customAccent, customBase, onSetCustomColors, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, hideFurigana, onToggleHideFurigana, hidePinyin, onToggleHidePinyin, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
   const [userId, setUserIdState] = React.useState(getUserId());
   const [input, setInput] = React.useState('');
   const [copied, setCopied] = React.useState(false);
@@ -3308,6 +3320,21 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onDeleteAll, sess
       React.createElement('span', { style: { flexShrink: 0, width: 40, height: 23, borderRadius: 999,
         background: hideFurigana ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
         React.createElement('span', { style: { position: 'absolute', top: 2, left: hideFurigana ? 19 : 2,
+          width: 19, height: 19, borderRadius: '50%', background: 'white', transition: 'left .15s',
+          boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
+      )
+    ),
+    React.createElement('button', { onClick: onToggleHidePinyin,
+      style: { display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%',
+        padding: '12px 14px', borderRadius: 8, cursor: 'pointer', border: `1px solid ${C.line}`,
+        background: C.card, marginBottom: 24 } },
+      React.createElement('span', { style: { flex: 1, minWidth: 0 } },
+        React.createElement('span', { style: { fontSize: 14, fontWeight: 600, color: C.ink } }, 'Disable automatic pinyin'),
+        React.createElement('span', { style: { fontSize: 12, color: C.muted, display: 'block', marginTop: 2, lineHeight: 1.5 } }, 'saved texts only: Chinese pinyin stays hidden until you hover a word (desktop), hold Space, or hold the bar (phone)')
+      ),
+      React.createElement('span', { style: { flexShrink: 0, width: 40, height: 23, borderRadius: 999,
+        background: hidePinyin ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
+        React.createElement('span', { style: { position: 'absolute', top: 2, left: hidePinyin ? 19 : 2,
           width: 19, height: 19, borderRadius: '50%', background: 'white', transition: 'left .15s',
           boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
       )
@@ -4075,19 +4102,29 @@ function renderInline(text, renderRun, keyBase) {
   return parts.length ? parts : [renderRun(text, `${keyBase}-0`, false, false)];
 }
 
-function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana }) {
+function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin }) {
   const BASE = baseSize || 18;  // base font size; headings scale from it
   const [zhEntry, setZhEntry] = React.useState(null); // tapped Chinese word
   const [tocOpen, setTocOpen] = React.useState(false); // Contents collapsed by default
-  const [furiHeld, setFuriHeld] = React.useState(false); // reveal furigana while held/space
+  const [furiHeld, setFuriHeld] = React.useState(false); // reveal readings while held/space
   const headingRefs = React.useRef({});                // key -> heading DOM node
   const barRef = React.useRef(null);                   // the hold-to-reveal bar element
 
-  // "Disable automatic furigana": while this text is on screen, flag the body so
-  // the Back-to-top star lifts above the hold bar, and on desktop let Space (held)
-  // reveal all furigana - matching the bar's press-and-hold behaviour.
+  // Readings = Japanese furigana (everywhere) + Chinese pinyin (saved texts only).
+  const pinyinOn = !!showContents;                      // render pinyin ruby only in saved texts
+  const hidePy = !!hidePinyin && pinyinOn;
+  const hideFuri = !!hideFurigana;
+  const hideReadings = hideFuri || hidePy;              // whether a reveal control is needed
+  // Classes that hide readings until hover; dropped entirely while held (reveal all).
+  const readingCls = furiHeld ? '' : [hideFuri ? 'furi-hide' : '', hidePy ? 'pin-hide' : ''].filter(Boolean).join(' ');
+  const barLabel = (hideFuri && hidePy) ? 'readings' : (hideFuri ? 'furigana' : 'pinyin');
+  const barIcon = (hideFuri && !hidePy) ? 'あ' /* あ */ : '文' /* 文 */;
+
+  // While a text with hidden readings is on screen, flag the body so the Back-to-top
+  // star lifts above the hold bar, and on desktop let Space (held) reveal all
+  // readings - matching the bar's press-and-hold behaviour.
   React.useEffect(() => {
-    if (!hideFurigana) return;
+    if (!hideReadings) return;
     document.body.classList.add('furibar-on');
     const isTyping = () => { const t = document.activeElement; return t && /^(INPUT|TEXTAREA)$/.test(t.tagName); };
     const down = (e) => { if (e.code === 'Space' && !isTyping()) { e.preventDefault(); setFuriHeld(true); } };
@@ -4099,7 +4136,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
     };
-  }, [hideFurigana]);
+  }, [hideReadings]);
 
   // Native (non-passive) touch listeners on the hold bar. React registers touch
   // handlers as passive, so preventDefault there is ignored and Android still
@@ -4108,7 +4145,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   // reveal from the same events.
   React.useEffect(() => {
     const el = barRef.current;
-    if (!hideFurigana || !el) return;
+    if (!hideReadings || !el) return;
     const hold = (e) => { e.preventDefault(); setFuriHeld(true); };
     const release = () => setFuriHeld(false);
     const noMenu = (e) => e.preventDefault();
@@ -4122,7 +4159,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       el.removeEventListener('touchcancel', release);
       el.removeEventListener('contextmenu', noMenu);
     };
-  }, [hideFurigana]);
+  }, [hideReadings]);
   // Normalize to the { lines, blanks } shape, tolerating older shapes defensively.
   const blocks = (paras || []).map(p =>
     Array.isArray(p) ? { lines: p, blanks: 1 }
@@ -4187,12 +4224,12 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     if (isZh) {
       inner = renderInline(line, (txt, k, bold) =>
         React.createElement(bold ? 'strong' : 'span', { key: k },
-          React.createElement(TappableChinese, { sentence: txt, onTapZh: setZhEntry })
+          React.createElement(TappableChinese, { sentence: txt, onTapZh: setZhEntry, pinyin: !!showContents })
         ), key);
     } else {
       inner = renderInline(line, (txt, k, bold, zh) =>
         React.createElement(bold ? 'strong' : 'span', { key: k },
-          zh ? React.createElement(TappableChinese, { sentence: txt, onTapZh: setZhEntry })
+          zh ? React.createElement(TappableChinese, { sentence: txt, onTapZh: setZhEntry, pinyin: !!showContents })
              : React.createElement(TappableSentence, { sentence: txt, onTapWord })
         ), key);
     }
@@ -4202,10 +4239,13 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     if (isBullet || isArrow) {
       return React.createElement('div', { key, ref: headingRef, style: { display: 'flex', gap: 8, paddingLeft: isArrow ? 56 : 28, ...(headStyle || {}), ...(scrollMargin || {}) } },
         React.createElement('span', { style: { flexShrink: 0, color: C.muted } }, isArrow ? '›' : '•'),
-        React.createElement('span', null, inner)
+        // minWidth:0 lets this flex column wrap instead of forcing the row wider than
+        // the screen (e.g. a wide furigana/ruby unit or a long token); overflowWrap
+        // breaks an otherwise-unbreakable run as a last resort.
+        React.createElement('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, inner)
       );
     }
-    return React.createElement('div', { key, ref: headingRef, style: { ...(headStyle || {}), ...(scrollMargin || {}) } }, inner);
+    return React.createElement('div', { key, ref: headingRef, style: { overflowWrap: 'anywhere', ...(headStyle || {}), ...(scrollMargin || {}) } }, inner);
   };
 
   return React.createElement(React.Fragment, null,
@@ -4228,7 +4268,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       )
     ),
     React.createElement('div', {
-      className: hideFurigana ? ('furi-hover' + (furiHeld ? ' furi-show' : '')) : undefined,
+      className: readingCls || undefined,
       style: { background: C.card, border: `1px solid ${C.line}`,
         borderRadius: 10, padding: '18px 16px', display: 'flex', flexDirection: 'column' } },
       blocks.map((blk, i) =>
@@ -4239,7 +4279,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
         )
       )
     ),
-    hideFurigana && React.createElement('div', {
+    hideReadings && React.createElement('div', {
       className: 'furibar', ref: barRef,
       onPointerDown: (e) => { e.preventDefault(); setFuriHeld(true); },
       onPointerUp: () => setFuriHeld(false),
@@ -4254,8 +4294,8 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
         padding: 13, fontSize: 14, fontWeight: 600,
         borderTop: `1px solid ${C.line}`, transition: 'background .12s, color .12s',
         background: furiHeld ? C.accent : C.paperDark, color: furiHeld ? '#fff' : C.ink } },
-      React.createElement('span', { style: { fontSize: 14, color: furiHeld ? '#fff' : C.gold } }, 'あ'),
-      React.createElement('span', null, 'Hold to show furigana')
+      React.createElement('span', { style: { fontSize: 14, color: furiHeld ? '#fff' : C.gold } }, barIcon),
+      React.createElement('span', null, 'Hold to show ' + barLabel)
     ),
     zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict })
   );
@@ -4300,7 +4340,7 @@ function ReadSaveDialog({ topics, initial, onCancel, onSave }) {
 
 function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
     library, history, historyN, onSaveToLibrary, onUpdateLibrary, onDeleteLibrary,
-    onDeleteHistory, onClearHistory, onLoadFromHistory, onPushHistory, onStudyFromText, onOpenDict, inUserDict, baseSize, wideRead, hideFurigana,
+    onDeleteHistory, onClearHistory, onLoadFromHistory, onPushHistory, onStudyFromText, onOpenDict, inUserDict, baseSize, wideRead, hideFurigana, hidePinyin,
     view, setView, openId, setOpenId, topicFilter, setTopicFilter }) {
   const [showSave, setShowSave] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -4588,7 +4628,7 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
                 fontSize: 16, lineHeight: 1.7, resize: 'vertical', outline: 'none', boxSizing: 'border-box',
                 background: C.card, color: C.ink } })
           )
-        : React.createElement(ProcessedText, { paras: toParas(openItem.text), onTapWord, onOpenDict, inUserDict, baseSize, showContents: true, hideFurigana }),
+        : React.createElement(ProcessedText, { paras: toParas(openItem.text), onTapWord, onOpenDict, inUserDict, baseSize, showContents: true, hideFurigana, hidePinyin }),
       showExport && React.createElement('div', {
         onClick: () => setShowExport(false),
         style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340,
@@ -4830,6 +4870,8 @@ function App() {
   const toggleWideRead = () => setWideReadState(v => { const next = !v; try { localStorage.setItem(WIDE_READ_KEY, next ? 'on' : 'off'); } catch {} return next; });
   const [hideFurigana, setHideFuriganaState] = useState(() => localStorage.getItem(HIDE_FURI_KEY) === 'on');
   const toggleHideFurigana = () => setHideFuriganaState(v => { const next = !v; try { localStorage.setItem(HIDE_FURI_KEY, next ? 'on' : 'off'); } catch {} return next; });
+  const [hidePinyin, setHidePinyinState] = useState(() => localStorage.getItem(HIDE_PINYIN_KEY) === 'on');
+  const toggleHidePinyin = () => setHidePinyinState(v => { const next = !v; try { localStorage.setItem(HIDE_PINYIN_KEY, next ? 'on' : 'off'); } catch {} return next; });
   const [readSize, setReadSizeState] = useState(loadReadSize);
   const setReadSize = (n) => { setReadSizeState(n); try { localStorage.setItem(READ_SIZE_KEY, String(n)); } catch {} };
   const [reviewMastered, setReviewMasteredState] = useState(() => localStorage.getItem(REVIEW_MASTERED_KEY) === 'on');
@@ -5457,6 +5499,7 @@ function App() {
       colorWords, onToggleColorWords:toggleColorWords,
       wideRead, onToggleWideRead:toggleWideRead,
       hideFurigana, onToggleHideFurigana:toggleHideFurigana,
+      hidePinyin, onToggleHidePinyin:toggleHidePinyin,
       readSize, onSetReadSize:setReadSize,
       historyN, onSetHistoryN:setHistoryN, historyMode, onSetHistoryMode:setHistoryMode,
       firstRun: !items }));
@@ -5579,7 +5622,7 @@ function App() {
         library, history, historyN,
         onSaveToLibrary:saveToLibrary, onUpdateLibrary:updateLibrary, onDeleteLibrary:deleteLibrary,
         onDeleteHistory:deleteHistory, onClearHistory:clearHistory,
-        onLoadFromHistory:loadFromHistory, onPushHistory:pushHistory, onStudyFromText:studyFromText, onOpenDict:openDictionaryFor, inUserDict, baseSize:readSize, wideRead, hideFurigana,
+        onLoadFromHistory:loadFromHistory, onPushHistory:pushHistory, onStudyFromText:studyFromText, onOpenDict:openDictionaryFor, inUserDict, baseSize:readSize, wideRead, hideFurigana, hidePinyin,
         view:readView, setView:setReadView, openId:readOpenId, setOpenId:setReadOpenId,
         topicFilter:readTopicFilter, setTopicFilter:setReadTopicFilter }),
       mode==='kanji' && React.createElement(KanjiMode, { items, onEditWord:setEditWordTarget, onPopupKanji:setKanjiPopup, search:dictSearch, setSearch:setDictSearch, returnTo:dictReturnRef.current, onReturn:returnFromDictionary, openKanjiChar:dictOpenKanji, onOpenKanjiDone:()=>setDictOpenKanji(null) })
