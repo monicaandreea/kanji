@@ -3279,81 +3279,55 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onDeleteAll, sess
     ),
 
     themeSelector,
-    React.createElement('button', { onClick: onToggleColorWords,
-      style: { display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%',
-        padding: '12px 14px', borderRadius: 8, cursor: 'pointer', border: `1px solid ${C.line}`,
-        background: C.card, marginTop: 14, marginBottom: 24 } },
-      React.createElement('span', { style: { flex: 1, minWidth: 0 } },
-        React.createElement('span', { style: { fontSize: 14, fontWeight: 600, color: C.ink } }, 'Colour-code words'),
-        React.createElement('span', { style: { fontSize: 12, color: C.muted, display: 'block', marginTop: 2 } }, 'tints words in sentences by their status')
-      ),
-      React.createElement('span', { style: { flexShrink: 0, width: 40, height: 23, borderRadius: 999,
-        background: colorWords ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
-        React.createElement('span', { style: { position: 'absolute', top: 2, left: colorWords ? 19 : 2,
-          width: 19, height: 19, borderRadius: '50%', background: 'white', transition: 'left .15s',
-          boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
-      )
-    ),
-    React.createElement('button', { onClick: onToggleWideRead,
-      style: { display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%',
-        padding: '12px 14px', borderRadius: 8, cursor: 'pointer', border: `1px solid ${C.line}`,
-        background: C.card, marginBottom: 24 } },
-      React.createElement('span', { style: { flex: 1, minWidth: 0 } },
-        React.createElement('span', { style: { fontSize: 14, fontWeight: 600, color: C.ink } }, 'Wider Read layout'),
-        React.createElement('span', { style: { fontSize: 12, color: C.muted, display: 'block', marginTop: 2, lineHeight: 1.5 } }, 'uses more width for reading on large screens; no effect on phones')
-      ),
-      React.createElement('span', { style: { flexShrink: 0, width: 40, height: 23, borderRadius: 999,
-        background: wideRead ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
-        React.createElement('span', { style: { position: 'absolute', top: 2, left: wideRead ? 19 : 2,
-          width: 19, height: 19, borderRadius: '50%', background: 'white', transition: 'left .15s',
-          boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
-      )
-    ),
-    React.createElement('button', { onClick: onToggleHideFurigana,
-      style: { display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%',
-        padding: '12px 14px', borderRadius: 8, cursor: 'pointer', border: `1px solid ${C.line}`,
-        background: C.card, marginBottom: 24 } },
-      React.createElement('span', { style: { flex: 1, minWidth: 0 } },
-        React.createElement('span', { style: { fontSize: 14, fontWeight: 600, color: C.ink } }, 'Disable automatic furigana'),
-        React.createElement('span', { style: { fontSize: 12, color: C.muted, display: 'block', marginTop: 2, lineHeight: 1.5 } }, 'in processed text only: furigana stays hidden until you hover a word (desktop), hold Space, or hold the bar (phone)')
-      ),
-      React.createElement('span', { style: { flexShrink: 0, width: 40, height: 23, borderRadius: 999,
-        background: hideFurigana ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
-        React.createElement('span', { style: { position: 'absolute', top: 2, left: hideFurigana ? 19 : 2,
-          width: 19, height: 19, borderRadius: '50%', background: 'white', transition: 'left .15s',
-          boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
-      )
-    ),
-    React.createElement('button', { onClick: onToggleHidePinyin,
-      style: { display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%',
-        padding: '12px 14px', borderRadius: 8, cursor: 'pointer', border: `1px solid ${C.line}`,
-        background: C.card, marginBottom: 24 } },
-      React.createElement('span', { style: { flex: 1, minWidth: 0 } },
-        React.createElement('span', { style: { fontSize: 14, fontWeight: 600, color: C.ink } }, 'Disable automatic pinyin'),
-        React.createElement('span', { style: { fontSize: 12, color: C.muted, display: 'block', marginTop: 2, lineHeight: 1.5 } }, 'saved texts only: Chinese pinyin stays hidden until you hover a word (desktop), hold Space, or hold the bar (phone)')
-      ),
-      React.createElement('span', { style: { flexShrink: 0, width: 40, height: 23, borderRadius: 999,
-        background: hidePinyin ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
-        React.createElement('span', { style: { position: 'absolute', top: 2, left: hidePinyin ? 19 : 2,
-          width: 19, height: 19, borderRadius: '50%', background: 'white', transition: 'left .15s',
-          boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
+    // Display toggles — one compact card, inline hints (name : hint), hairline rows.
+    React.createElement('div', { style: { border: `1px solid ${C.line}`, borderRadius: 10,
+      background: C.card, overflow: 'hidden', marginTop: 14, marginBottom: 24 } },
+      [
+        ['Colour-code words', ': tint words by status', colorWords, onToggleColorWords],
+        ['Wide layout', ': more width on big screens', wideRead, onToggleWideRead],
+        ['Hide furigana', ': reveal on hover / hold', hideFurigana, onToggleHideFurigana],
+        ['Hide pinyin', ': reveal on hover / hold', hidePinyin, onToggleHidePinyin],
+      ].map(([name, hint, on, fn], i) =>
+        React.createElement('button', { key: name, onClick: fn,
+          style: { display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', width: '100%',
+            padding: '12px 14px', cursor: 'pointer', border: 'none', background: 'none',
+            borderTop: i === 0 ? 'none' : `1px solid ${C.line}` } },
+          React.createElement('span', { style: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 1.35 } },
+            React.createElement('span', { style: { fontWeight: 600, color: C.ink } }, name),
+            React.createElement('span', { style: { fontWeight: 400, fontSize: 12, color: C.muted } }, ' ' + hint)
+          ),
+          React.createElement('span', { style: { flexShrink: 0, width: 34, height: 20, borderRadius: 999,
+            background: on ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
+            React.createElement('span', { style: { position: 'absolute', top: 2, left: on ? 16 : 2,
+              width: 16, height: 16, borderRadius: '50%', background: 'white', transition: 'left .15s',
+              boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
+          )
+        )
       )
     ),
     React.createElement('div', { style: { fontSize: 14, color: C.ink, fontWeight: 600, marginBottom: 6 } }, 'Reading text size'),
     React.createElement('div', { style: { color: C.muted, fontSize: 13, marginBottom: 10, lineHeight: 1.6 } },
       'Size of processed text in the Read tab. Change it any time.'),
-    React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 10 } },
-      [['Small', 15], ['Default', 18], ['Large', 22], ['XL', 26]].map(([label, px]) =>
-        React.createElement('button', { key: px, onClick: () => onSetReadSize(px),
-          style: { flex: 1, padding: '10px 4px', borderRadius: 8,
-            border: `2px solid ${readSize === px ? C.accent : C.line}`,
-            background: readSize === px ? C.accent : C.card,
-            color: readSize === px ? 'white' : C.ink, fontWeight: 600, cursor: 'pointer', fontSize: 13 } }, label)
-      )
-    ),
-    React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 8,
-      padding: '10px 14px', marginBottom: 24, fontSize: readSize, color: C.ink, lineHeight: 1.6 } },
-      '\u3042\u306e\u65e5\u306e\u7a7a Preview'),
+    (() => {
+      // Stepper: \u2212 \u6f22 + ; the kanji preview grows to the chosen size.
+      const SIZES = [[15, 'Small'], [18, 'Default'], [22, 'Large'], [26, 'XL']];
+      let idx = SIZES.findIndex(([px]) => px === readSize);
+      if (idx < 0) idx = 1;
+      const stepBtn = (label, disabled, to) => React.createElement('button', {
+        onClick: disabled ? undefined : () => onSetReadSize(to), disabled,
+        style: { width: 40, height: 44, borderRadius: 8, border: `1px solid ${C.line}`,
+          background: C.paper, color: C.ink, fontSize: 22, fontWeight: 700, lineHeight: 1,
+          cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.35 : 1 } }, label);
+      return React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10,
+        border: `1px solid ${C.line}`, borderRadius: 10, background: C.card, padding: '8px 10px', marginBottom: 24 } },
+        stepBtn('\u2212', idx === 0, (SIZES[idx - 1] || [])[0]),
+        React.createElement('span', { style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, minHeight: 44 } },
+          React.createElement('span', { style: { color: C.ink, lineHeight: 1, fontSize: readSize } }, '\u6f22'),
+          React.createElement('span', { style: { fontSize: 12, color: C.muted, minWidth: 54, textAlign: 'left' } }, SIZES[idx][1])
+        ),
+        stepBtn('+', idx === SIZES.length - 1, (SIZES[idx + 1] || [])[0])
+      );
+    })(),
     React.createElement('div', { style: { height: 1, background: C.line, marginBottom: 24 } }),
 
     React.createElement('div', { style: { fontSize: 14, color: C.ink, fontWeight: 600, marginBottom: 8 } }, 'Sync'),
@@ -4088,18 +4062,39 @@ function timeAgo(ts) {
 //   zh{...}   -> inline Chinese span (segmented with the Chinese dictionary),
 //                so Chinese can appear mid-sentence inside Japanese text.
 // Markers are not nested.
-function renderInline(text, renderRun, keyBase) {
-  const parts = [];
-  const re = /\*\*([^*]+)\*\*|zh\{([^}]+)\}/g;
-  let last = 0, m, k = 0;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) parts.push(renderRun(text.slice(last, m.index), `${keyBase}-${k++}`, false, false));
-    if (m[1] !== undefined) parts.push(renderRun(m[1], `${keyBase}-${k++}`, true, false));   // **bold**
-    else parts.push(renderRun(m[2], `${keyBase}-${k++}`, false, true));                      // zh{...}
-    last = re.lastIndex;
+// Split a line into runs carrying { text, bold, zh }. `**` is a bold toggle and
+// `zh{...}` a Chinese region; the two nest in either order (zh{**x**}, **zh{x}**)
+// and bold may cover only part of a Chinese span (zh{你**好**世界}).
+function parseInlineRuns(text) {
+  const runs = [];
+  let i = 0, n = text.length, bold = false;
+  while (i < n) {
+    if (text.startsWith('**', i)) { bold = !bold; i += 2; continue; }      // toggle bold
+    if (text.startsWith('zh{', i)) {
+      const end = text.indexOf('}', i + 3);
+      if (end !== -1) {
+        const inner = text.slice(i + 3, end);
+        let b = bold, buf = '', j = 0;
+        const flush = () => { if (buf) { runs.push({ text: buf, bold: b, zh: true }); buf = ''; } };
+        while (j < inner.length) {
+          if (inner.startsWith('**', j)) { flush(); b = !b; j += 2; continue; }
+          buf += inner[j++];
+        }
+        flush();
+        i = end + 1;
+        continue;
+      }
+    }
+    let buf = '';
+    while (i < n && !text.startsWith('**', i) && !text.startsWith('zh{', i)) buf += text[i++];
+    if (buf) runs.push({ text: buf, bold, zh: false });
   }
-  if (last < text.length) parts.push(renderRun(text.slice(last), `${keyBase}-${k++}`, false, false));
-  return parts.length ? parts : [renderRun(text, `${keyBase}-0`, false, false)];
+  return runs;
+}
+function renderInline(text, renderRun, keyBase) {
+  const runs = parseInlineRuns(text);
+  if (!runs.length) return [renderRun(text, `${keyBase}-0`, false, false)];
+  return runs.map((r, k) => renderRun(r.text, `${keyBase}-${k}`, r.bold, r.zh));
 }
 
 function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin }) {
