@@ -2917,14 +2917,14 @@ function ViewTextsPopup({ word, library, onOpenText, onClose, zh }) {
   );
 }
 
-function ExampleFinder({ word, existingSentences, onAdd, onClose, onTapWord }) {
+function ExampleFinder({ word, existingSentences, onAdd, onClose, onTapWord, zh }) {
   const [state, setState] = React.useState('loading'); // loading | done | error | empty
   const [results, setResults] = React.useState([]);
   const [added, setAdded] = React.useState({}); // index -> true
   React.useEffect(() => {
     let alive = true;
     const have = new Set((existingSentences || []).map(s => (s.ja || '').trim()));
-    fetchTatoebaExamples(word, 20).then(({ ok, sentences }) => {
+    fetchTatoebaExamples(word, 20, zh).then(({ ok, sentences }) => {
       if (!alive) return;
       if (!ok) { setState('error'); return; }
       const fresh = sentences.filter(s => !have.has((s.ja || '').trim()));
@@ -2956,7 +2956,9 @@ function ExampleFinder({ word, existingSentences, onAdd, onClose, onTapWord }) {
             border: `1px solid ${C.line}`, borderRadius: 8, padding: '10px 12px' } },
           React.createElement('div', { style: { flex: 1, minWidth: 0 } },
             React.createElement('div', { style: { fontSize: 16, color: C.ink, lineHeight: 2 } },
-              onTapWord
+              zh
+                ? React.createElement(SentenceText, { sentence: s.ja, zh: true })
+                : onTapWord
                 ? React.createElement(TappableSentence, { sentence: s.ja, onTapWord })
                 : s.ja),
             s.en && React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 4, lineHeight: 1.5 } }, s.en)
@@ -3159,20 +3161,19 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
 
   // View mode: sentences are read-only. Edit form: full add/remove controls.
   // A Chinese word shows its Japanese side where a Japanese word shows its Chinese.
-  // "Look for examples" searches Japanese sentences only, so it is not offered.
   const viewBody = isEdit && React.createElement(React.Fragment, null,
     isZh
       ? React.createElement(JapaneseBreakdown, { simp: (editItem.word || '').trim(), trad: ((_cedictEntry((editItem.word || '').trim()) || {}).trad) || '', onOpenDict, inUserDict })
       : React.createElement(WordChinese, { word: (editItem.word || '').trim(), meanings: editItem.meanings || [] }),
     renderSentences(true),
     React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 } },
-      !isZh && React.createElement('div', {
+      React.createElement('div', {
         onClick: () => setFindingExamples(true),
         style: { fontSize: 13, color: C.muted, cursor: 'pointer' } },
         'Look for examples'),
       onOpenText && React.createElement('div', {
         onClick: () => setViewingTexts(true),
-        style: { fontSize: 13, color: C.muted, cursor: 'pointer', marginLeft: 'auto' } },
+        style: { fontSize: 13, color: C.muted, cursor: 'pointer' } },
         'View texts')
     ),
     viewingTexts && React.createElement(ViewTextsPopup, {
@@ -3180,7 +3181,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
       onClose: () => setViewingTexts(false)
     }),
     findingExamples && React.createElement(ExampleFinder, {
-      word: (editItem.word || '').trim(), existingSentences: localSentences, onTapWord,
+      word: (editItem.word || '').trim(), existingSentences: localSentences, onTapWord, zh: isZh,
       onAdd: (s) => {
         if (localSentences.some(x => x.ja === s.ja)) return;
         const next = [...localSentences, { ja: s.ja, en: s.en || null }];
@@ -4080,13 +4081,15 @@ function shuffle(arr) {
 const TATOEBA_PROXY = "https://kanji-tatoeba.girbeamonica.workers.dev";
 // Fetch up to `limit` example sentences (JA + EN) for a word via the proxy.
 // Returns { ok, sentences } and never throws.
-async function fetchTatoebaExamples(word, limit) {
+async function fetchTatoebaExamples(word, limit, zh) {
   limit = limit || 20;
-  const url = `${TATOEBA_PROXY}?q=${encodeURIComponent(word)}`;
+  const url = `${TATOEBA_PROXY}?q=${encodeURIComponent(word)}${zh ? '&from=cmn' : ''}`;
   try {
     const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
     if (!res.ok) return { ok: false, sentences: [] };
     const data = await res.json();
+    // An older worker ignores the language and would answer in Japanese.
+    if (zh && (!data || data.lang !== 'cmn')) return { ok: false, sentences: [] };
     const results = (data && data.results) || [];
     const out = [];
     for (const r of results) {
@@ -4108,6 +4111,19 @@ async function fetchTatoebaExamples(word, limit) {
   } catch (e) {
     return { ok: false, sentences: [] };
   }
+}
+
+// Translate one paragraph to English through the worker (DeepL).
+// Returns { text } or { error: 'quota' | 'failed' }.
+async function fetchTranslation(text, zh) {
+  try {
+    const res = await fetch(`${TATOEBA_PROXY}/translate`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, from: zh ? 'ZH' : 'JA' }) });
+    if (res.status === 429) return { error: 'quota' };
+    if (!res.ok) return { error: 'failed' };
+    const data = await res.json();
+    return data && data.text ? { text: data.text } : { error: 'failed' };
+  } catch (e) { return { error: 'failed' }; }
 }
 
 // Split into paragraphs on blank lines (two or more newlines), so extra blank
@@ -4220,7 +4236,7 @@ function renderInline(text, renderRun, keyBase) {
   return runs.map((r, k) => renderRun(r.text, `${keyBase}-${k}`, r.bold, r.zh));
 }
 
-function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin }) {
+function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin, gap, blockExtra }) {
   const BASE = baseSize || 18;  // base font size; headings scale from it
   const [zhEntry, setZhEntry] = React.useState(() => { const e = _reopen.readZh; _reopen.readZh = null; return e; }); // tapped Chinese word
   React.useEffect(() => { _openNow.readZh = zhEntry; return () => { _openNow.readZh = null; }; }, [zhEntry]);
@@ -4284,7 +4300,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     Array.isArray(p) ? { lines: p, blanks: 1 }
     : (p && p.lines) ? p
     : { lines: [p], blanks: 1 });
-  const BASE_GAP = 44;   // one blank line's worth
+  const BASE_GAP = gap != null ? gap : 44;   // one blank line's worth (books pass a smaller gap)
   const EXTRA = 28;      // per blank line beyond the first
 
   // Build the table of contents: scan every line for a heading (after stripping
@@ -4391,10 +4407,17 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       style: { background: C.card, border: `1px solid ${C.line}`,
         borderRadius: 10, padding: '18px 16px', display: 'flex', flexDirection: 'column' } },
       blocks.map((blk, i) =>
-        React.createElement('div', { key: i, style: {
+        React.createElement('div', { key: i, 'data-blk': i, style: {
           fontSize: BASE, lineHeight: 2.4, color: C.ink,
           marginTop: i === 0 ? 0 : BASE_GAP + Math.max(0, (blk.blanks || 1) - 1) * EXTRA } },
-          blk.lines.map((line, j) => renderLine(line, `${i}-${j}`))
+          // Books add a control beside each paragraph and content under it.
+          blockExtra
+            ? (() => { const x = blockExtra(i, blk) || {}; return React.createElement(React.Fragment, null,
+                React.createElement('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 6 } },
+                  React.createElement('div', { style: { flex: 1, minWidth: 0 } }, blk.lines.map((line, j) => renderLine(line, `${i}-${j}`))),
+                  x.side),
+                x.below); })()
+            : blk.lines.map((line, j) => renderLine(line, `${i}-${j}`))
         )
       )
     ),
@@ -4817,6 +4840,468 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
   );
 }
 
+// -- Books (EPUB reader) --------------------------------------------------
+// A book's index entry (title, chapter titles, last-read position) is small and
+// syncs like other data. Chapter text and the cover are too big for that, so they
+// are kept in IndexedDB on the device and as one cloud row each, fetched on demand.
+const BOOKS_KEY = "kanji-books-v1";
+const bookChapterKey = (id, i) => `kanji-book-${id}-${i}`;
+const bookCoverKey = (id) => `kanji-book-${id}-cover`;
+const bookTlKey = (id, i) => `kanji-book-${id}-tl-${i}`;   // a chapter's saved translations: { paragraph index: text }
+// Where you are in Books, kept while the tab is unmounted (e.g. a dictionary trip).
+let _booksNav = { view: 'shelf', bookId: null, ch: 0 };
+
+async function bookLocalPut(key, val) {
+  try { const db = await idbOpen(); return await idbSet(db, key, val); } catch { return false; }
+}
+async function bookLocalGet(key) {
+  try { const db = await idbOpen(); const v = await idbGet(db, key); return v == null ? null : v; } catch { return null; }
+}
+// Upload one row; unlike supabaseSet this reports whether it worked.
+async function bookPush(key, val) {
+  if (!SUPABASE_ENABLED) return true;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/kanji_progress`, {
+      method: "POST",
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        "Content-Type": "application/json", Prefer: "resolution=merge-duplicates" },
+      body: JSON.stringify({ user_id: getUserId(), key, value: JSON.stringify({ v: val, ts: Date.now() }) }),
+    });
+    return res.ok;
+  } catch { return false; }
+}
+// This device's copy first; otherwise download it once and keep it.
+async function bookGet(key) {
+  const local = await bookLocalGet(key);
+  if (local != null) return local;
+  const remote = await supabaseGet(key);
+  if (remote && remote.value != null) { bookLocalPut(key, remote.value); return remote.value; }
+  return null;
+}
+// Best effort: remove a book's rows from the cloud.
+async function bookDeleteRemote(id) {
+  if (!SUPABASE_ENABLED) return;
+  try {
+    await fetch(`${SUPABASE_URL}/rest/v1/kanji_progress?user_id=eq.${getUserId()}&key=like.kanji-book-${id}-*`, {
+      method: "DELETE", headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` } });
+  } catch {}
+}
+
+// Minimal ZIP reader (an EPUB is a zip): lists entries and inflates them with the
+// browser's built-in DecompressionStream, so no extra library is needed.
+async function openZip(buf) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf);
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= 0 && i >= u8.length - 66000; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('This file is not a valid EPUB.');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const dec = new TextDecoder('utf-8');
+  const entries = {};
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), compSize = dv.getUint32(p + 20, true);
+    const nameLen = dv.getUint16(p + 28, true), extraLen = dv.getUint16(p + 30, true), commentLen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    const name = dec.decode(u8.subarray(p + 46, p + 46 + nameLen));
+    entries[name] = { method, compSize, local };
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  const bytes = async (name) => {
+    const e = entries[name]; if (!e) return null;
+    const start = e.local + 30 + dv.getUint16(e.local + 26, true) + dv.getUint16(e.local + 28, true);
+    const data = u8.subarray(start, start + e.compSize);
+    if (e.method === 0) return data;
+    if (e.method !== 8 || typeof DecompressionStream === 'undefined') throw new Error('This browser cannot open this EPUB.');
+    const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  };
+  return { names: Object.keys(entries), bytes, text: async (name) => { const b = await bytes(name); return b ? dec.decode(b) : null; } };
+}
+
+// Resolve an href inside the EPUB against the folder of the file that links it.
+function epubPath(baseDir, href) {
+  let h = (href || '').split('#')[0];
+  try { h = decodeURIComponent(h); } catch {}
+  const parts = (baseDir ? baseDir.split('/') : []).concat(h.split('/'));
+  const out = [];
+  parts.forEach(s => { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s); });
+  return out.join('/');
+}
+function epubParse(text, xml) {
+  const dp = new DOMParser();
+  let doc = dp.parseFromString(text, xml ? 'application/xml' : 'application/xhtml+xml');
+  if (doc.getElementsByTagName('parsererror').length) doc = dp.parseFromString(text, 'text/html');
+  return doc;
+}
+// One XHTML chapter -> its paragraphs as plain text (existing ruby readings are
+// dropped: the app adds its own furigana / pinyin).
+function epubParagraphs(doc) {
+  const body = doc.body || doc.getElementsByTagName('body')[0];
+  if (!body) return { paras: [], heading: '' };
+  body.querySelectorAll('rt, rp, script, style').forEach(n => n.remove());
+  body.querySelectorAll('br').forEach(n => n.replaceWith(doc.createTextNode('\n')));
+  const SEL = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, div, dt, dd, pre, td';
+  let nodes = [...body.querySelectorAll(SEL)].filter(n => !n.querySelector(SEL));
+  if (!nodes.length) nodes = [body];
+  const paras = [];
+  let heading = '';
+  nodes.forEach(n => {
+    (n.textContent || '').split('\n').forEach(line => {
+      const t = line.replace(/[\s　 ]+/g, ' ').trim();
+      if (!t) return;
+      if (!heading && /^h[1-3]$/i.test(n.localName || '') && t.length <= 60) heading = t;
+      paras.push(t);
+    });
+  });
+  return { paras, heading };
+}
+async function epubCover(bytes, type) {
+  try {
+    const bmp = await createImageBitmap(new Blob([bytes], { type: type || 'image/jpeg' }));
+    const w = Math.min(240, bmp.width), h = Math.round(bmp.height * (w / bmp.width));
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    cv.getContext('2d').drawImage(bmp, 0, 0, w, h);
+    return cv.toDataURL('image/jpeg', 0.8);
+  } catch { return null; }
+}
+// Read an EPUB file -> { title, author, lang, cover, chapters: [{ title, paras }] }.
+async function parseEpub(file) {
+  const zip = await openZip(await file.arrayBuffer());
+  const container = await zip.text('META-INF/container.xml');
+  if (!container) throw new Error('This file is not a valid EPUB.');
+  const rootEl = epubParse(container, true).getElementsByTagNameNS('*', 'rootfile')[0];
+  const opfPath = rootEl && rootEl.getAttribute('full-path');
+  const opfText = opfPath && await zip.text(opfPath);
+  if (!opfText) throw new Error('This file is not a valid EPUB.');
+  const opf = epubParse(opfText, true);
+  const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
+  const first = (tag) => { const el = opf.getElementsByTagNameNS('*', tag)[0]; return el ? (el.textContent || '').trim() : ''; };
+  const items = {};
+  [...opf.getElementsByTagNameNS('*', 'item')].forEach(it => {
+    items[it.getAttribute('id')] = { path: epubPath(opfDir, it.getAttribute('href')), type: it.getAttribute('media-type') || '', props: it.getAttribute('properties') || '' };
+  });
+  const all = Object.values(items);
+  // Chapter titles from the table of contents (EPUB 3 nav, or the older NCX).
+  const titles = {};
+  const navItem = all.find(it => /\bnav\b/.test(it.props));
+  const ncxItem = all.find(it => it.type === 'application/x-dtbncx+xml');
+  if (navItem) {
+    const t = await zip.text(navItem.path);
+    if (t) {
+      const dir = navItem.path.includes('/') ? navItem.path.slice(0, navItem.path.lastIndexOf('/')) : '';
+      [...epubParse(t).getElementsByTagNameNS('*', 'a')].forEach(a => {
+        const href = a.getAttribute('href'); if (!href) return;
+        const k = epubPath(dir, href), label = (a.textContent || '').replace(/\s+/g, ' ').trim();
+        if (label && !titles[k]) titles[k] = label;
+      });
+    }
+  }
+  if (ncxItem && !Object.keys(titles).length) {
+    const t = await zip.text(ncxItem.path);
+    if (t) {
+      const dir = ncxItem.path.includes('/') ? ncxItem.path.slice(0, ncxItem.path.lastIndexOf('/')) : '';
+      [...epubParse(t, true).getElementsByTagNameNS('*', 'navPoint')].forEach(np => {
+        const c = np.getElementsByTagNameNS('*', 'content')[0], l = np.getElementsByTagNameNS('*', 'text')[0];
+        if (!c || !l) return;
+        const k = epubPath(dir, c.getAttribute('src')), label = (l.textContent || '').replace(/\s+/g, ' ').trim();
+        if (label && !titles[k]) titles[k] = label;
+      });
+    }
+  }
+  const chapters = [];
+  for (const ref of [...opf.getElementsByTagNameNS('*', 'itemref')]) {
+    const it = items[ref.getAttribute('idref')];
+    if (!it || it === navItem) continue;
+    const t = await zip.text(it.path);
+    if (!t) continue;
+    const { paras, heading } = epubParagraphs(epubParse(t));
+    if (!paras.length) continue;
+    const title = titles[it.path] || heading || `Part ${chapters.length + 1}`;
+    // The chapter's own heading is shown as the page title, so don't repeat it.
+    if (paras.length > 1 && paras[0] === title) paras.shift();
+    chapters.push({ title, paras });
+  }
+  // Language: the book's own tag, else guess (kana means Japanese).
+  const tag = first('language').toLowerCase();
+  const sample = chapters.slice(0, 5).map(c => c.paras.join('')).join('').slice(0, 4000);
+  const lang = tag.startsWith('zh') ? 'zh' : tag.startsWith('ja') ? 'ja' : (/[぀-ヿ]/.test(sample) ? 'ja' : (/[一-鿿]/.test(sample) ? 'zh' : 'ja'));
+  let coverItem = all.find(it => /\bcover-image\b/.test(it.props));
+  if (!coverItem) {
+    const meta = [...opf.getElementsByTagNameNS('*', 'meta')].find(m => m.getAttribute('name') === 'cover');
+    if (meta) coverItem = items[meta.getAttribute('content')];
+  }
+  let cover = null;
+  if (coverItem && /^image\//.test(coverItem.type)) { const b = await zip.bytes(coverItem.path); if (b) cover = await epubCover(b, coverItem.type); }
+  return { title: first('title') || file.name.replace(/\.epub$/i, ''), author: first('creator'), lang, cover, chapters };
+}
+
+function BookCover({ src, title, width }) {
+  const base = { width: width || '100%', aspectRatio: '2 / 3', borderRadius: 6, border: `1px solid ${C.line}`, overflow: 'hidden', flexShrink: 0, boxSizing: 'border-box' };
+  if (src) return React.createElement('img', { src, alt: '', style: { ...base, objectFit: 'cover', display: 'block' } });
+  return React.createElement('div', { style: { ...base, background: C.paperDark, color: C.ink, display: 'flex', alignItems: 'center', justifyContent: 'center',
+    padding: 8, textAlign: 'center', fontSize: 12, fontWeight: 600, lineHeight: 1.4, overflowWrap: 'anywhere' } }, title);
+}
+
+// One chapter, rendered with the same reader as saved texts. Remembers the
+// paragraph you are on and returns to it.
+function BookChapter({ book, ch, onBack, onGo, onPos, readerProps }) {
+  const [paras, setParas] = React.useState(undefined); // undefined = loading, null = unavailable
+  const boxRef = React.useRef(null);
+  const posRef = React.useRef(0);
+  // English per paragraph: fetched the first time you open one, then kept with the
+  // book (this device + cloud) so it is never translated twice.
+  const [tl, setTl] = React.useState({});       // paragraph index -> English
+  const [tlOpen, setTlOpen] = React.useState({}); // paragraph index -> shown
+  const [tlState, setTlState] = React.useState({}); // paragraph index -> 'loading' | 'quota' | 'failed'
+  const tlRef = React.useRef({});
+  const tlSaveRef = React.useRef(null);
+  React.useEffect(() => {
+    let alive = true;
+    setParas(undefined); setTl({}); setTlOpen({}); setTlState({}); tlRef.current = {};
+    bookGet(bookChapterKey(book.id, ch)).then(v => { if (alive) setParas(Array.isArray(v) ? v : null); });
+    bookGet(bookTlKey(book.id, ch)).then(v => { if (alive && v && typeof v === 'object') { tlRef.current = { ...v, ...tlRef.current }; setTl(tlRef.current); } });
+    return () => { alive = false; };
+  }, [book.id, ch]);
+  const toggleTl = (i, blk) => {
+    if (tlOpen[i]) { setTlOpen(prev => ({ ...prev, [i]: false })); return; }
+    setTlOpen(prev => ({ ...prev, [i]: true }));
+    if (tlRef.current[i] || tlState[i] === 'loading') return;
+    const src = ((blk && blk.lines) || []).join(' ').replace(/^zh>\s?/, '').trim();
+    if (!src) return;
+    setTlState(prev => ({ ...prev, [i]: 'loading' }));
+    const key = bookTlKey(book.id, ch);
+    fetchTranslation(src, book.lang === 'zh').then(r => {
+      if (r.text) {
+        tlRef.current = { ...tlRef.current, [i]: r.text };
+        setTl(tlRef.current);
+        setTlState(prev => ({ ...prev, [i]: null }));
+        bookLocalPut(key, tlRef.current);
+        clearTimeout(tlSaveRef.current);
+        tlSaveRef.current = setTimeout(() => bookPush(key, tlRef.current), 1500);
+      } else setTlState(prev => ({ ...prev, [i]: r.error }));
+    });
+  };
+  const blockExtra = (i, blk) => ({
+    side: React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide translation' : 'Show translation',
+      style: { flexShrink: 0, width: 24, height: 24, marginTop: 10, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
+        fontSize: 16, lineHeight: 1, color: tlOpen[i] ? C.accent : C.muted,
+        transform: tlOpen[i] ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '\u203a'),
+    below: tlOpen[i] && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 30px 6px 0' } },
+      tl[i] ? tl[i]
+        : tlState[i] === 'quota' ? 'The monthly translation limit has been reached.'
+        : tlState[i] === 'failed' ? 'Could not translate this paragraph. Tap the arrow twice to try again.'
+        : 'Translating\u2026')
+  });
+  // Go to the remembered paragraph (or the top of a chapter opened fresh).
+  React.useEffect(() => {
+    if (!paras) return;
+    const target = (book.last && book.last.ch === ch) ? (book.last.para || 0) : 0;
+    posRef.current = target;
+    const go = () => {
+      if (!target) { window.scrollTo(0, 0); return; }
+      const el = boxRef.current && boxRef.current.querySelector(`[data-blk="${target}"]`);
+      if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 80);
+    };
+    const timers = [0, 120, 400, 900].map(ms => setTimeout(go, ms));
+    return () => timers.forEach(clearTimeout);
+  }, [paras]);
+  // Track the first paragraph on screen; save it shortly after scrolling stops.
+  React.useEffect(() => {
+    if (!paras) return;
+    let saveT = null, ready = false;
+    const readyT = setTimeout(() => { ready = true; }, 1200);
+    const onScroll = () => {
+      if (!ready || !boxRef.current) return;
+      clearTimeout(saveT);
+      saveT = setTimeout(() => {
+        if (!boxRef.current) return;
+        let found = 0;
+        for (const el of boxRef.current.querySelectorAll('[data-blk]')) {
+          if (el.getBoundingClientRect().bottom > 90) { found = parseInt(el.getAttribute('data-blk'), 10) || 0; break; }
+        }
+        if (found !== posRef.current) { posRef.current = found; onPos(ch, found); }
+      }, 700);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => { window.removeEventListener('scroll', onScroll); clearTimeout(saveT); clearTimeout(readyT); };
+  }, [paras, ch]);
+  const text = React.useMemo(() => (paras || []).map(p => (book.lang === 'zh' ? 'zh>' : '') + p).join('\n\n'), [paras, book.lang]);
+  const blocks = React.useMemo(() => toParas(text), [text]);
+  const navBtn = (label, to) => React.createElement('button', { onClick: () => to != null && onGo(to), disabled: to == null,
+    style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '8px 14px', fontSize: 13,
+      cursor: to == null ? 'default' : 'pointer', color: to == null ? C.line : C.ink } }, label);
+  const nav = React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
+    navBtn('Previous', ch > 0 ? ch - 1 : null),
+    React.createElement('div', { style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
+    navBtn('Next', ch < book.chapters.length - 1 ? ch + 1 : null));
+  return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+    React.createElement('button', { onClick: onBack,
+      style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, alignSelf: 'flex-start' } }, '← Back'),
+    React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink } }, book.chapters[ch]),
+    paras === undefined
+      ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13 } }, 'Loading…')
+      : paras === null
+      ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13, lineHeight: 1.6 } },
+          'This chapter is not on this device and could not be downloaded. Check your connection and try again.')
+      : React.createElement('div', { ref: boxRef, style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+          React.createElement(ProcessedText, { ...readerProps, paras: blocks, showContents: true, gap: 14, blockExtra }),
+          nav)
+  );
+}
+
+function BooksMode({ switchEl, readerProps }) {
+  const [books, setBooksState] = React.useState(() => localGet(BOOKS_KEY) || []);
+  const booksRef = React.useRef(books);
+  const [nav, setNavState] = React.useState(_booksNav);
+  const [covers, setCovers] = React.useState({});
+  const [busy, setBusy] = React.useState('');
+  const [error, setError] = React.useState('');
+  const fileRef = React.useRef(null);
+  const setNav = (n) => { _booksNav = n; setNavState(n); };
+  const saveBooks = (next) => { booksRef.current = next; setBooksState(next); storageSet(BOOKS_KEY, next); };
+  // Pick up books added on another device.
+  React.useEffect(() => {
+    let alive = true;
+    storageGetPullOnly(BOOKS_KEY).then(v => { if (alive && Array.isArray(v)) { booksRef.current = v; setBooksState(v); } });
+    return () => { alive = false; };
+  }, []);
+  React.useEffect(() => {
+    let alive = true;
+    books.forEach(b => {
+      if (!b.hasCover || covers[b.id]) return;
+      bookGet(bookCoverKey(b.id)).then(v => { if (alive && v) setCovers(prev => ({ ...prev, [b.id]: v })); });
+    });
+    return () => { alive = false; };
+  }, [books]);
+
+  // Save every chapter on this device and upload it; four uploads at a time.
+  const storeBook = async (id, chapters, cover, label) => {
+    let ok = true, done = 0;
+    const jobs = chapters.map((c, i) => async () => {
+      const key = bookChapterKey(id, i);
+      await bookLocalPut(key, c);
+      if (!(await bookPush(key, c))) ok = false;
+      done++; setBusy(`${label} ${done}/${chapters.length}`);
+    });
+    if (cover) jobs.push(async () => { await bookLocalPut(bookCoverKey(id), cover); if (!(await bookPush(bookCoverKey(id), cover))) ok = false; });
+    let next = 0;
+    await Promise.all([0, 1, 2, 3].map(async () => { while (next < jobs.length) { const j = jobs[next++]; await j(); } }));
+    return ok;
+  };
+  const addBook = async (file) => {
+    if (!file) return;
+    setError(''); setBusy('Opening book…');
+    try {
+      const b = await parseEpub(file);
+      if (!b.chapters.length) throw new Error('No readable text was found in this file.');
+      const id = 'b' + Date.now().toString(36);
+      const ok = await storeBook(id, b.chapters.map(c => c.paras), b.cover, 'Saving chapter');
+      if (b.cover) setCovers(prev => ({ ...prev, [id]: b.cover }));
+      saveBooks([{ id, title: b.title, author: b.author, lang: b.lang, chapters: b.chapters.map(c => c.title),
+        hasCover: !!b.cover, ts: Date.now(), last: null, unsynced: !ok }, ...booksRef.current]);
+      setNav({ view: 'book', bookId: id, ch: 0 });
+    } catch (e) {
+      setError((e && e.message) || 'Could not open this file.');
+    }
+    setBusy('');
+  };
+  const retrySync = async (book) => {
+    setBusy('Uploading…');
+    const chapters = [];
+    for (let i = 0; i < book.chapters.length; i++) chapters.push(await bookLocalGet(bookChapterKey(book.id, i)));
+    if (chapters.some(c => c == null)) { setBusy(''); setError('Some chapters are missing on this device.'); return; }
+    const ok = await storeBook(book.id, chapters, book.hasCover ? await bookLocalGet(bookCoverKey(book.id)) : null, 'Uploading chapter');
+    saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, unsynced: !ok } : b));
+    setBusy('');
+  };
+  const removeBook = (book) => {
+    askConfirm(`Delete "${book.title}"?`, { confirmLabel: 'Delete', danger: true }).then(ok => {
+      if (!ok) return;
+      saveBooks(booksRef.current.filter(b => b.id !== book.id));
+      bookDeleteRemote(book.id);
+      setNav({ view: 'shelf', bookId: null, ch: 0 });
+    });
+  };
+  const setPos = (bookId, ch, para) => saveBooks(booksRef.current.map(b => b.id === bookId ? { ...b, last: { ch, para, ts: Date.now() } } : b));
+  const openChapter = (book, ch, keepPos) => {
+    if (!keepPos) setPos(book.id, ch, 0);
+    setNav({ view: 'chapter', bookId: book.id, ch });
+    if (!keepPos) window.scrollTo(0, 0);
+  };
+
+  const book = nav.bookId ? books.find(b => b.id === nav.bookId) : null;
+  const backBtn = (onClick) => React.createElement('button', { onClick,
+    style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, alignSelf: 'flex-start' } }, '← Back');
+  const note = (busy || error) && React.createElement('div', { style: { fontSize: 12, textAlign: 'center', color: error ? C.wrong : C.muted } }, busy || error);
+
+  if (nav.view === 'chapter' && book) {
+    return React.createElement(BookChapter, { key: book.id + ':' + nav.ch, book, ch: nav.ch, readerProps,
+      onBack: () => { setNav({ view: 'book', bookId: book.id, ch: nav.ch }); window.scrollTo(0, 0); },
+      onGo: (to) => openChapter(book, to),
+      onPos: (ch, para) => setPos(book.id, ch, para) });
+  }
+
+  if (nav.view === 'book' && book) {
+    const last = book.last;
+    return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+      backBtn(() => setNav({ view: 'shelf', bookId: null, ch: 0 })),
+      React.createElement('div', { style: { display: 'flex', gap: 14, alignItems: 'flex-start' } },
+        React.createElement(BookCover, { src: covers[book.id], title: book.title, width: 84 }),
+        React.createElement('div', { style: { flex: 1, minWidth: 0 } },
+          React.createElement('div', { style: { fontSize: 17, fontWeight: 700, color: C.ink, lineHeight: 1.4 } }, book.title),
+          book.author && React.createElement('div', { style: { fontSize: 13, color: C.muted, marginTop: 4 } }, book.author),
+          React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 6 } },
+            `${book.chapters.length} chapter${book.chapters.length === 1 ? '' : 's'} · ${book.lang === 'zh' ? '中文' : '日本語'}`)
+        )
+      ),
+      React.createElement('button', { onClick: () => last ? openChapter(book, last.ch, true) : openChapter(book, 0),
+        style: { ...btn(C.accent, 'white'), flex: 'unset', width: '100%' } }, last ? 'Continue' : 'Start reading'),
+      book.unsynced && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } },
+        'Saved on this device only. ',
+        React.createElement('span', { onClick: () => !busy && retrySync(book), style: { color: C.accent, fontWeight: 600, cursor: 'pointer' } }, 'Upload again')),
+      note,
+      React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+        book.chapters.map((title, i) => {
+          const on = last && last.ch === i;
+          return React.createElement('div', { key: i, onClick: () => openChapter(book, i, on),
+            style: { background: C.card, border: `1px solid ${on ? C.gold : C.line}`, borderRadius: 8, padding: '10px 12px',
+              display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
+            React.createElement('div', { style: { fontSize: 11, color: C.muted, minWidth: 20 } }, i + 1),
+            React.createElement('div', { style: { flex: 1, minWidth: 0, fontSize: 14, color: C.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
+            on && React.createElement('span', { style: { background: C.paperDark, color: C.ink, fontSize: 10, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap', flexShrink: 0 } }, 'Last read'));
+        })
+      ),
+      React.createElement('div', { onClick: () => removeBook(book),
+        style: { textAlign: 'center', fontSize: 13, color: C.muted, cursor: 'pointer', marginTop: 4 } }, 'Delete book')
+    );
+  }
+
+  // Shelf
+  return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
+    switchEl,
+    React.createElement('input', { ref: fileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
+      onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addBook(f); } }),
+    React.createElement('button', { onClick: () => !busy && fileRef.current && fileRef.current.click(), disabled: !!busy,
+      style: { ...btn(busy ? C.line : C.accent, 'white'), flex: 'unset', width: '100%' } }, '+ Add book'),
+    note,
+    books.length === 0
+      ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13 } }, 'No books yet. Add an EPUB file to start.')
+      : React.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 } },
+          books.map(b => React.createElement('div', { key: b.id, onClick: () => setNav({ view: 'book', bookId: b.id, ch: 0 }),
+            style: { cursor: 'pointer', minWidth: 0 } },
+            React.createElement(BookCover, { src: covers[b.id], title: b.title }),
+            React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginTop: 6, lineHeight: 1.35,
+              display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } }, b.title),
+            React.createElement('div', { style: { fontSize: 11, color: C.muted, marginTop: 2 } },
+              b.last ? `Ch ${b.last.ch + 1} of ${b.chapters.length}` : `${b.chapters.length} chapters`)
+          ))
+        )
+  );
+}
+
 // -- Kanji dictionary tab -------------------------------------------------
 function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search: searchProp, setSearch: setSearchProp, returnTo, onReturn, openKanjiChar, onOpenKanjiDone }) {
   // Search can be controlled from App (so other screens can open the dictionary
@@ -5138,6 +5623,8 @@ function App() {
   // Read tab navigation lives here so switching tabs and coming back keeps you
   // on the same screen (library, history, or a saved item).
   const [readView, setReadView] = useState('read');
+  const [readTab, setReadTabState] = useState(() => localStorage.getItem('kanji-read-tab') === 'books' ? 'books' : 'texts'); // Read tab: Texts | Books
+  const setReadTab = (t) => { setReadTabState(t); try { localStorage.setItem('kanji-read-tab', t); } catch {} };
   const [readOpenId, setReadOpenId] = useState(null);
   const [readTopicFilter, setReadTopicFilter] = useState(null);
   const [dictSearch, setDictSearch] = useState('');
@@ -5884,14 +6371,26 @@ function App() {
           ? { key:'zh', lang:'zh', items:zhWords, progress, onRemove:removeZhWord, onAdd:addZhWord, onEdit:editZhWord, onOpenDict:openDictionaryFor, inUserDict, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:zhWordsSearch, setSearch:setZhWordsSearch, filter:zhWordsFilter, setFilter:setZhWordsFilter }
           : { key:'ja', items, progress, onRemove:handleRemove, onAdd:handleAdd, onEdit:handleEdit, onMerge:handleMerge, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:wordsFilter, setFilter:setWordsFilter })
       ),
-      mode==='read' && React.createElement(ReadMode, { onTapWord:setWordPopup,
+      mode==='read' && (() => {
+        // Texts / Books switch, shown on each side's first screen only.
+        const readSwitch = React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 14 } },
+          [['texts', 'Texts'], ['books', 'Books']].map(([k, label]) =>
+            React.createElement('button', { key: k, onClick: () => setReadTab(k),
+              style: { flex: 1, padding: '9px', borderRadius: 8, fontWeight: 600, fontSize: 14, cursor: 'pointer',
+                border: `2px solid ${readTab===k?C.accent:C.line}`, background: readTab===k?C.accent:C.card, color: readTab===k?'white':C.ink } }, label)));
+        if (readTab === 'books') return React.createElement(BooksMode, { switchEl: readSwitch,
+          readerProps: { onTapWord:setWordPopup, onOpenDict:openDictionaryFor, inUserDict, baseSize:readSize, hideFurigana, hidePinyin } });
+        return React.createElement(React.Fragment, null,
+          (readView === 'read' && !readProcessed) && readSwitch,
+          React.createElement(ReadMode, { onTapWord:setWordPopup,
         raw:readRaw, setRaw:setReadRaw, processed:readProcessed, setProcessed:setReadProcessed,
         library, history, historyN,
         onSaveToLibrary:saveToLibrary, onUpdateLibrary:updateLibrary, onDeleteLibrary:deleteLibrary,
         onDeleteHistory:deleteHistory, onClearHistory:clearHistory,
         onLoadFromHistory:loadFromHistory, onPushHistory:pushHistory, onStudyFromText:studyFromText, onOpenDict:openDictionaryFor, inUserDict, baseSize:readSize, wideRead, hideFurigana, hidePinyin,
         view:readView, setView:setReadView, openId:readOpenId, setOpenId:setReadOpenId,
-        topicFilter:readTopicFilter, setTopicFilter:setReadTopicFilter }),
+        topicFilter:readTopicFilter, setTopicFilter:setReadTopicFilter }));
+      })(),
       mode==='kanji' && React.createElement(KanjiMode, { items, zhWords, onEditWord:setEditWordTarget, onPopupKanji:setKanjiPopup, search:dictSearch, setSearch:setDictSearch, returnTo:dictReturnRef.current, onReturn:returnFromDictionary, openKanjiChar:dictOpenKanji, onOpenKanjiDone:()=>setDictOpenKanji(null) })
     ),
     (mode==='words' || mode==='read' || mode==='kanji') && React.createElement(BackToTop, null)
