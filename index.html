@@ -4926,48 +4926,47 @@ function bookAutoGroups(sTitles, sLens, eTitles, eLens) {
   }
   return groups.length ? groups : null;
 }
-// One correction to a group's paragraph matching. m[k] = [first, count]: the
-// translation paragraphs shown under paragraph k of the book. Every translation
-// paragraph belongs to at most one paragraph, and they stay in order.
-//   prev    : k starts one translation paragraph earlier, and everything after k
-//             moves with it; the paragraph before gives that one up
-//   next    : k starts one later, and everything after moves with it; the one
-//             skipped belongs to nobody (a translator's note, say)
-//   addPrev : k also takes the translation paragraph just before its own; the
-//             paragraph before gives it up. Nothing else moves.
-//   addNext : k also takes the translation paragraph just after its own; if that
-//             was the next paragraph's, everything after moves along by one
-//   remove  : k gets nothing; what it had goes to the paragraphs after it
-//   restore : undo a remove
+// A group's paragraph matching, seen from the translation's side:
+//   a[j] = which paragraph of the book translation paragraph j sits under
+//   r[j] = 1 when it has been removed (kept, greyed out, only in Edit mode)
+// a never goes down as j goes up, so both texts stay in reading order. a[j] may
+// run past the book's last paragraph (the translation has more paragraphs): those
+// are shown under the last one, and fall back into place when things shift up.
+function bookAsgDefault(n, enLen) {
+  return { a: Array.from({ length: enLen }, (x, j) => j), r: new Array(enLen).fill(0) };   // one to one
+}
+// From the [first, count] pairs Auto-match produces. A translation paragraph it
+// gave to nobody stays where it is in the order, marked removed.
+function bookAsgFromPairs(m, enLen) {
+  const a = new Array(enLen).fill(-1), r = new Array(enLen).fill(0);
+  m.forEach((p, k) => { for (let j = Math.max(0, p[0]); j < Math.min(enLen, p[0] + p[1]); j++) a[j] = k; });
+  let last = 0;
+  for (let j = 0; j < enLen; j++) { if (a[j] < 0) { a[j] = last; r[j] = 1; } else last = a[j]; }
+  return { a, r };
+}
+// Move translation paragraph j (n = paragraphs in the book's side of the group):
+//   up / down       : under the paragraph above / below. To keep the order, the
+//                     ones before it in the same paragraph go up with it (and the
+//                     ones after it go down with it).
+//   upAll / downAll : it and every translation paragraph after it move by one
+//   remove / restore
 // Returns the new matching, or null when the move is not possible.
-function bookFixMap(m0, k, op, enLen) {
-  const m = m0.map(r => [r[0], r[1]]);
-  if (!m[k]) return null;
-  const shift = (from, d) => { for (let a = from; a < m.length; a++) m[a][0] += d; };
-  const end = (a) => m[a][0] + m[a][1];
-  // the paragraphs before k give up whatever k now starts on
-  const trimBefore = () => { for (let a = k - 1; a >= 0; a--) { if (m[a][1] > 0 && end(a) > m[k][0]) m[a][1] = Math.max(0, m[k][0] - m[a][0]); } };
-  const has = m[k][1] > 0;
-  if (op === 'prev') { if (!has || m[k][0] <= 0) return null; shift(k, -1); trimBefore(); }
-  else if (op === 'next') { if (!has || m[k][0] + 1 >= enLen) return null; shift(k, 1); }
-  else if (op === 'addPrev') { if (!has || m[k][0] <= 0) return null; m[k][0] -= 1; m[k][1] += 1; trimBefore(); }
-  else if (op === 'addNext') { if (!has || end(k) >= enLen) return null; m[k][1] += 1; }
-  else if (op === 'remove') { if (!has) return null; const n = m[k][1]; m[k][1] = 0; shift(k + 1, -n); }
-  else if (op === 'restore') { if (has) return null; m[k][1] = 1; }
+function bookMoveEn(asg, j, op, n) {
+  const a = asg.a.slice(), r = asg.r.slice();
+  if (j < 0 || j >= a.length) return null;
+  const k = Math.min(a[j], n - 1);   // the paragraph it is shown under
+  if (op === 'up' || op === 'upAll') {
+    if (k <= 0) return null;
+    if (op === 'up') a[j] = k - 1; else for (let i = j; i < a.length; i++) a[i] = Math.max(0, a[i] - 1);
+    for (let i = 0; i < j; i++) if (a[i] > a[j]) a[i] = a[j];
+  } else if (op === 'down' || op === 'downAll') {
+    if (k >= n - 1) return null;
+    if (op === 'down') { a[j] = k + 1; for (let i = j + 1; i < a.length; i++) if (a[i] < a[j]) a[i] = a[j]; }
+    else for (let i = j; i < a.length; i++) a[i] += 1;
+  } else if (op === 'remove') { if (r[j]) return null; r[j] = 1; }
+  else if (op === 'restore') { if (!r[j]) return null; r[j] = 0; }
   else return null;
-  // Tidy up: a paragraph with nothing sits at the next free translation paragraph,
-  // and no paragraph starts before the one in front of it has finished. One that
-  // has had its first translation paragraph(s) taken gives them up if it has more
-  // left; if that was all it had, it and everything after move along instead.
-  let pos = 0;
-  for (let a = 0; a < m.length; a++) {
-    if (m[a][1] <= 0) { m[a][1] = 0; m[a][0] = pos; continue; }
-    const over = pos - m[a][0];
-    if (over > 0) { if (m[a][1] > over) m[a][1] -= over; m[a][0] = pos; }
-    pos = end(a);
-  }
-  if (op === 'restore' && m[k][0] >= enLen) return null;
-  return m;
+  return { a, r };
 }
 // Line up the paragraphs of one group by length. Returns, for every paragraph of
 // the book, [first translation paragraph, how many]: usually one, sometimes two or
@@ -5267,7 +5266,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const gKey = group ? bookAlKey(book.id, group) : '';
   const [en, setEn] = React.useState(null);        // the group's translation paragraphs
   const [gCounts, setGCounts] = React.useState(null); // paragraph count of each chapter in the group
-  const [gMap, setGMap] = React.useState(null);     // matching: per paragraph [first, count]; null = one to one
+  const [gMap, setGMap] = React.useState(null);     // saved matching { a, r } (see bookMoveEn); null = one to one
   const gMapSave = React.useRef(null);
   React.useEffect(() => {
     let alive = true;
@@ -5276,36 +5275,48 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     if (group.e.length) Promise.all(group.e.map(j => bookGet(bookEnKey(book.id, j)))).then(parts => { if (alive) setEn(parts.every(Array.isArray) ? [].concat(...parts) : null); });
     Promise.all(group.s.map(c => (book.counts && book.counts[c] != null) ? book.counts[c] : bookGet(bookChapterKey(book.id, c)).then(v => Array.isArray(v) ? v.length : 0)))
       .then(cs => { if (alive) setGCounts(cs); });
-    bookGet(gKey).then(v => { if (alive && Array.isArray(v) && v.length) setGMap(v); });
+    bookGet(gKey).then(v => { if (alive) setGMap((v && Array.isArray(v.a) && v.a.length) ? v : (Array.isArray(v) && v.length && Array.isArray(v[0])) ? 'pairs:' + JSON.stringify(v) : null); });
     return () => { alive = false; };
   }, [book.id, gKey]);
   React.useEffect(() => { undoRef.current = []; setLastFix(-1); }, [gKey]);
   const gTotal = gCounts ? gCounts.reduce((a, b) => a + b, 0) : 0;
   const gOffset = (group && gCounts) ? gCounts.slice(0, group.s.indexOf(ch)).reduce((a, b) => a + b, 0) : 0;   // paragraphs of the group before this chapter
-  const rangeOf = (i) => { const k = gOffset + i; return gMap ? (gMap[k] || [k, 0]) : [k, 1]; };
-  // The translation paragraph(s) for paragraph i here, or null.
-  const enText = (i) => {
+  // The matching in use: saved, or one to one. (An older saved form is converted.)
+  const asg = React.useMemo(() => {
     if (!en || !gCounts) return null;
-    const r = rangeOf(i);
-    const out = en.slice(Math.max(0, r[0]), Math.max(0, r[0] + r[1]));
-    return out.length ? out : null;
+    if (gMap && typeof gMap === 'string') { try { return bookAsgFromPairs(JSON.parse(gMap.slice(6)), en.length); } catch (e) { return bookAsgDefault(gTotal, en.length); } }
+    if (gMap && gMap.a.length === en.length) return gMap;
+    return bookAsgDefault(gTotal, en.length);
+  }, [gMap, en, gCounts, gTotal]);
+  // For each paragraph of the group: the translation paragraphs under it, in order.
+  const byPara = React.useMemo(() => {
+    const out = {};
+    if (asg) asg.a.forEach((k0, j) => { const k = Math.max(0, Math.min(k0, gTotal - 1)); (out[k] = out[k] || []).push(j); });
+    return out;
+  }, [asg, gTotal]);
+  // Translation paragraphs for paragraph i here: [{ j, text, removed }], or null.
+  const enItems = (i) => {
+    if (!asg) return null;
+    const js = byPara[gOffset + i];
+    return js ? js.map(j => ({ j, text: en[j], removed: !!asg.r[j] })) : null;
   };
+  // What is shown while reading: the ones not removed.
+  const enText = (i) => { const it = enItems(i); if (!it) return null; const t = it.filter(x => !x.removed).map(x => x.text); return t.length ? t : null; };
   const saveMap = (next) => {
-    setGMap(next && next.length ? next : null);
+    setGMap(next || null);
     bookLocalPut(gKey, next || []);
     clearTimeout(gMapSave.current);
     gMapSave.current = setTimeout(() => bookPush(gKey, next || []), 1500);
   };
-  // Corrections to the matching (see bookFixMap), with a history so each can be undone.
+  // Moving a translation paragraph (see bookMoveEn), with a history so each move can be undone.
   const undoRef = React.useRef([]);
-  const [lastFix, setLastFix] = React.useState(-1);   // paragraph (in the group) of the latest change
-  const fixPara = (i, op) => {
-    const k = gOffset + i;
-    const cur = gMap || Array.from({ length: gTotal }, (x, a) => [a, 1]);
-    const next = bookFixMap(cur, k, op, en ? en.length : 0);
+  const [lastFix, setLastFix] = React.useState(-1);   // translation paragraph of the latest change
+  const moveEn = (j, op) => {
+    if (!asg) return;
+    const next = bookMoveEn(asg, j, op, gTotal);
     if (!next) return;
     undoRef.current.push({ map: gMap, at: lastFix });
-    setLastFix(k);
+    setLastFix(j);
     saveMap(next);
   };
   const undoFix = () => {
@@ -5323,7 +5334,8 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     if (!parts.every(Array.isArray)) { setAutoNote('Could not load every chapter.'); return; }
     const m = bookAlignParas([].concat(...parts), en);
     if (!m) { setAutoNote('This match is too long to work out automatically.'); return; }
-    saveMap(m); setAutoNote('');
+    undoRef.current.push({ map: gMap, at: lastFix });
+    saveMap(bookAsgFromPairs(m, en.length)); setAutoNote('');
   };
   const toggleTl = (i, blk) => {
     if (tlOpen[i]) { setTlOpen(prev => ({ ...prev, [i]: false })); return; }
@@ -5365,28 +5377,32 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const tinyLink = { background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: C.muted, fontSize: 11, textDecoration: 'underline' };
   const blockExtra = (i, blk) => {
     const own = enText(i);   // the book's own translation for this paragraph (one or more paragraphs), if any
-    const removed = editing && own == null && gMap && en && rangeOf(i)[1] === 0;
-    const always = own != null && (editing || book.tlKeepOpen);   // Edit mode, or "keep open", shows every book translation
+    const items = editing ? enItems(i) : null;   // Edit mode: each translation paragraph with its own controls, removed ones included
+    const always = (own != null && (editing || book.tlKeepOpen)) || (editing && items && items.length > 0);   // Edit mode, or "keep open", shows every book translation
     const open = always || tlOpen[i];
-    const fix = (label, op) => React.createElement('button', { key: op, onClick: () => fixPara(i, op), style: tinyLink }, label);
+    const mv = (j, label, op) => React.createElement('button', { key: op, onClick: () => moveEn(j, op), style: tinyLink }, label);
+    const undo = (j) => (lastFix === j && undoRef.current.length > 0) && React.createElement('button', { key: 'undo', onClick: undoFix, style: { ...tinyLink, color: C.accent, fontWeight: 600 } }, 'Undo');
     return {
       // A dark arrow alone = the book's own translation. "MTL" beside a grey arrow =
       // machine translation, so the source is known before tapping.
-      side: always ? null : React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide translation' : 'Show translation',
+      side: (always && own != null) ? null : React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide translation' : 'Show translation',
         style: { flexShrink: 0, height: 24, marginTop: 10, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
           display: 'inline-flex', alignItems: 'center', gap: 3, color: tlOpen[i] ? C.accent : (own != null ? C.ink : C.muted) } },
         own == null && React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, lineHeight: 1 } }, 'MTL'),
         React.createElement('span', { style: { fontSize: 16, lineHeight: 1, display: 'inline-block', width: 14, textAlign: 'center',
           transform: tlOpen[i] ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '›')),
-      below: (open || removed) && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 44px 6px 0' } },
-        own != null
+      below: open && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 44px 6px 0' } },
+        (items && items.length > 0)
+          // Edit mode: every translation paragraph is its own row with its own moves.
           ? React.createElement(React.Fragment, null,
-              own.map((t, k) => React.createElement('div', { key: k, style: { marginTop: k ? 6 : 0 } }, t)),
-              editing && React.createElement('div', { style: { fontSize: 11, marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: '2px 12px', alignItems: 'center' } },
-                fix('Use previous and shift', 'prev'), fix('Use next and shift', 'next'), fix('Add previous', 'addPrev'), fix('Add next', 'addNext'), fix('Remove', 'remove'),
-                (lastFix === gOffset + i && undoRef.current.length > 0) && React.createElement('button', { key: 'undo', onClick: undoFix, style: { ...tinyLink, color: C.accent, fontWeight: 600 } }, 'Undo')))
-          : (removed && !tlOpen[i]) ? React.createElement('div', { style: { fontSize: 11, display: 'flex', gap: 12 } }, React.createElement('span', null, 'No translation here.'), fix('Restore', 'restore'),
-              (lastFix === gOffset + i && undoRef.current.length > 0) && React.createElement('button', { key: 'undo', onClick: undoFix, style: { ...tinyLink, color: C.accent, fontWeight: 600 } }, 'Undo'))
+              items.map((it, n) => React.createElement('div', { key: it.j, style: { marginTop: n ? 10 : 0 } },
+                React.createElement('div', { style: it.removed ? { textDecoration: 'line-through', opacity: 0.55 } : null }, it.text),
+                React.createElement('div', { style: { fontSize: 11, marginTop: 2, display: 'flex', flexWrap: 'wrap', gap: '2px 12px', alignItems: 'center' } },
+                  it.removed
+                    ? [mv(it.j, 'Restore', 'restore'), undo(it.j)]
+                    : [mv(it.j, 'Move up and shift', 'upAll'), mv(it.j, 'Move down and shift', 'downAll'), mv(it.j, 'Move up', 'up'), mv(it.j, 'Move down', 'down'), mv(it.j, 'Remove', 'remove'), undo(it.j)]))),
+              (own == null && tlOpen[i]) && React.createElement('div', { style: { marginTop: 10 } }, tl[i] || 'Translating…'))
+          : own != null ? own.map((t, k) => React.createElement('div', { key: k, style: { marginTop: k ? 6 : 0 } }, t))
           : tl[i] ? tl[i]
           : tlState[i] === 'quota' ? 'The monthly translation limit has been reached.'
           : tlState[i] === 'failed' ? 'Could not translate this paragraph. Tap the arrow twice to try again.'
@@ -5434,16 +5450,13 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const link = (label, onClick) => React.createElement('button', { key: label, onClick, style: tinyLink }, label);
     if (!group.e.length) return { differ: false, el: React.createElement('div', { style: { background: C.paperDark, borderRadius: 10, padding: '12px 14px', fontSize: 12, color: C.muted } },
       'No translation chapter is matched here, so this chapter uses MTL.') };
-    const last = (gMap && gMap.length) ? gMap[gMap.length - 1] : null;
-    const reach = gMap ? (last ? last[0] + last[1] : 0) : gTotal;   // translation paragraphs the matching gets to
-    const differ = !!(en && gCounts && reach !== en.length);
+    const differ = !!(en && gCounts && !gMap && gTotal !== en.length);   // never adjusted, and the two sides are not the same length
     const names = group.e.map(j => book.tr.titles[j]);
     const el = React.createElement('div', { style: { background: C.paperDark, borderRadius: 10, padding: '12px 14px', fontSize: 12, color: C.muted, display: 'flex', flexDirection: 'column', gap: 6 } },
       React.createElement('div', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
         'Matched with: ', React.createElement('span', { style: { color: C.ink, fontWeight: 600 } }, names[0] + (names.length > 1 ? ` + ${names.length - 1} more` : ''))),
       (en && gCounts) && React.createElement('div', { style: { color: differ ? C.wrong : C.muted } },
-        gMap ? (differ ? `The matching ends at paragraph ${reach} of ${en.length} in the translation.` : 'Paragraphs matched.')
-             : `${gTotal} paragraphs here, ${en.length} in the translation.`),
+        `${gTotal} paragraphs here, ${en.length} in the translation.`),
       autoNote && React.createElement('div', null, autoNote),
       React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
         React.createElement('span', null, 'Keep translations open while reading'),
