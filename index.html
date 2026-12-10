@@ -4845,7 +4845,70 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
 const BOOKS_KEY = "kanji-books-v1";
 const bookChapterKey = (id, i) => `kanji-book-${id}-${i}`;
 const bookCoverKey = (id) => `kanji-book-${id}-cover`;
-const bookTlKey = (id, i) => `kanji-book-${id}-tl-${i}`;   // a chapter's saved translations: { paragraph index: text }
+const bookTlKey = (id, i) => `kanji-book-${id}-tl-${i}`;
+const bookEnKey = (id, i) => `kanji-book-${id}-en-${i}`;   // a chapter of the uploaded English edition
+// Sum of the "from here onward" shifts that apply at index i ({ fromIndex: delta }).
+function bookShiftAt(map, i) {
+  let d = 0;
+  Object.keys(map || {}).forEach(k => { if (parseInt(k, 10) <= i) d += map[k]; });
+  return d;
+}
+// Which chapter of the English edition belongs to chapter ch of the book.
+// base lines the two editions up (the English one often has extra pages in
+// front); trCh holds manual corrections from a chapter onward.
+// Two more things can differ between editions:
+//   trJoin[ch] = n  : n further English chapters belong to this chapter as well
+//                     ("Chapter 20 Part 1" + "Part 2" for one Chapter 20)
+//   trCont[ch]      : this chapter continues the previous chapter's English
+//                     chapter (the book splits a chapter the translation keeps whole)
+function bookEnChapter(book, ch) {
+  if (!book.tr) return -1;
+  let j = ch + (book.tr.base || 0) + bookShiftAt(book.trCh, ch);
+  Object.keys(book.trJoin || {}).forEach(k => { if (parseInt(k, 10) < ch) j += book.trJoin[k]; });
+  Object.keys(book.trCont || {}).forEach(k => { if (parseInt(k, 10) <= ch) j -= 1; });
+  return (j >= 0 && j < book.tr.titles.length) ? j : -1;
+}
+// Guess how far the English edition is offset: the shift under which the most
+// chapters have (nearly) the same number of paragraphs.
+function bookGuessBase(srcCounts, enCounts) {
+  let best = 0, bestScore = -1;
+  for (let k = -3; k <= 10; k++) {
+    let score = 0;
+    srcCounts.forEach((n, i) => {
+      const m = enCounts[i + k];
+      if (m != null && Math.abs(m - n) <= Math.max(2, Math.round(n * 0.05))) score++;
+    });
+    score -= Math.abs(k) * 0.5;   // prefer the smallest offset unless a bigger one clearly fits better
+    if (score > bestScore) { best = k; bestScore = score; }
+  }
+  return best;
+}
+// The chapter number in a title: "第二十章", "第20话", "Chapter 20 Part 1", "20. ..." -> 20.
+function bookTitleNumber(title) {
+  const t = (title || '').replace(/[\uff10-\uff19]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xfee0));
+  let m = /第\s*([0-9]+|[一二三四五六七八九十百千两零〇]+)\s*[章话話回节節卷幕]/.exec(t) || /chapter\s+([0-9]+)/i.exec(t) || /^\s*([0-9]+)\b/.exec(t);
+  if (!m) return null;
+  if (/^[0-9]+$/.test(m[1])) return parseInt(m[1], 10);
+  const D = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }, U = { 十: 10, 百: 100, 千: 1000 };
+  let total = 0, cur = 0;
+  for (const c of m[1]) {
+    if (c in D) cur = D[c];
+    else { total += (cur || 1) * U[c]; cur = 0; }
+  }
+  return total + cur;
+}
+// Line the editions up by chapter number when both number their chapters (the
+// first number they share); otherwise fall back to comparing paragraph counts.
+function bookAlignBase(srcTitles, enTitles, srcCounts, enCounts) {
+  const enNums = enTitles.map(bookTitleNumber);
+  for (let i = 0; i < srcTitles.length; i++) {
+    const n = bookTitleNumber(srcTitles[i]);
+    if (n == null) continue;
+    const j = enNums.indexOf(n);
+    if (j >= 0) return j - i;
+  }
+  return bookGuessBase(srcCounts, enCounts);
+}   // a chapter's saved translations: { paragraph index: text }
 // Where you are in Books, kept while the tab is unmounted (e.g. a dictionary trip).
 let _booksNav = { view: 'shelf', bookId: null, ch: 0 };
 
@@ -5045,7 +5108,7 @@ function BookCover({ src, title, width }) {
 
 // One chapter, rendered with the same reader as saved texts. Remembers the
 // paragraph you are on and returns to it.
-function BookChapter({ book, ch, onBack, onGo, onPos, readerProps }) {
+function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
   const [paras, setParas] = React.useState(undefined); // undefined = loading, null = unavailable
   const boxRef = React.useRef(null);
   const posRef = React.useRef(0);
@@ -5063,9 +5126,60 @@ function BookChapter({ book, ch, onBack, onGo, onPos, readerProps }) {
     bookGet(bookTlKey(book.id, ch)).then(v => { if (alive && v && typeof v === 'object') { tlRef.current = { ...v, ...tlRef.current }; setTl(tlRef.current); } });
     return () => { alive = false; };
   }, [book.id, ch]);
+  // The uploaded English edition, when the book has one: its chapter for this
+  // chapter, and which of its paragraphs belongs to each paragraph here.
+  const enCh = (book.trOff && book.trOff[ch]) ? -1 : bookEnChapter(book, ch);
+  const join = (book.trJoin && book.trJoin[ch]) || 0;   // extra English chapters joined on
+  const cont = !!(book.trCont && book.trCont[ch]);       // continues the previous chapter's English chapter
+  const [en, setEn] = React.useState(null);      // the English paragraphs (joined chapters in one list), once loaded
+  React.useEffect(() => {
+    let alive = true;
+    setEn(null);
+    if (enCh < 0) return;
+    const last = Math.min(enCh + join, book.tr.titles.length - 1);
+    const keys = []; for (let j = enCh; j <= last; j++) keys.push(bookEnKey(book.id, j));
+    Promise.all(keys.map(bookGet)).then(parts => { if (alive) setEn(parts.every(Array.isArray) ? [].concat(...parts) : null); });
+    return () => { alive = false; };
+  }, [book.id, enCh, join]);
+  // When continuing the previous chapter's English chapter: how many of its
+  // paragraphs the earlier chapter(s) already used.
+  const [contStart, setContStart] = React.useState(cont ? null : 0);
+  React.useEffect(() => {
+    let alive = true;
+    if (!cont) { setContStart(0); return; }
+    setContStart(null);
+    (async () => {
+      let used = 0;
+      for (let c = ch - 1; c >= 0; c--) {
+        const ps = await bookGet(bookChapterKey(book.id, c));
+        used += (Array.isArray(ps) ? ps.length : 0) + bookShiftAt(book.trAdj && book.trAdj[c], 1e9);
+        if (!(book.trCont && book.trCont[c])) break;
+      }
+      if (alive) setContStart(used);
+    })();
+    return () => { alive = false; };
+  }, [book.id, ch, cont, book.trAdj]);
+  // Length of the next chapter here, to spot a chapter the translation keeps whole.
+  const [nextLen, setNextLen] = React.useState(null);
+  React.useEffect(() => {
+    let alive = true;
+    setNextLen(null);
+    if (book.tr && ch < book.chapters.length - 1) bookGet(bookChapterKey(book.id, ch + 1)).then(v => { if (alive && Array.isArray(v)) setNextLen(v.length); });
+    return () => { alive = false; };
+  }, [book.id, ch, !!book.tr]);
+  const adj = (book.trAdj && book.trAdj[ch]) || null;
+  const enText = (i) => { if (!en || contStart == null) return null; const t = en[contStart + i + bookShiftAt(adj, i)]; return t == null ? null : t; };
+  // "Use previous / next": move the translation by one from this paragraph onward.
+  const nudge = (i, d) => {
+    const next = { ...(adj || {}) };
+    next[i] = (next[i] || 0) + d;
+    if (!next[i]) delete next[i];
+    onPatch({ trAdj: { ...(book.trAdj || {}), [ch]: next } });
+  };
   const toggleTl = (i, blk) => {
     if (tlOpen[i]) { setTlOpen(prev => ({ ...prev, [i]: false })); return; }
     setTlOpen(prev => ({ ...prev, [i]: true }));
+    if (enText(i) != null) return;                 // the book's own translation: nothing to fetch
     if (tlRef.current[i] || tlState[i] === 'loading') return;
     const src = ((blk && blk.lines) || []).join(' ').replace(/^zh>\s?/, '').trim();
     if (!src) return;
@@ -5082,21 +5196,31 @@ function BookChapter({ book, ch, onBack, onGo, onPos, readerProps }) {
       } else setTlState(prev => ({ ...prev, [i]: r.error }));
     });
   };
-  const blockExtra = (i, blk) => ({
-    // Machine-translated paragraphs are marked "MTL" beside the arrow, so the
-    // source is known before tapping (a book's own translation will show the arrow alone).
-    side: React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide translation' : 'Show translation',
-      style: { flexShrink: 0, height: 24, marginTop: 10, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
-        display: 'inline-flex', alignItems: 'center', gap: 3, color: tlOpen[i] ? C.accent : C.muted } },
-      React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, lineHeight: 1 } }, 'MTL'),
-      React.createElement('span', { style: { fontSize: 16, lineHeight: 1, display: 'inline-block', width: 14, textAlign: 'center',
-        transform: tlOpen[i] ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '\u203a')),
-    below: tlOpen[i] && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 44px 6px 0' } },
-      tl[i] ? tl[i]
-        : tlState[i] === 'quota' ? 'The monthly translation limit has been reached.'
-        : tlState[i] === 'failed' ? 'Could not translate this paragraph. Tap the arrow twice to try again.'
-        : 'Translating\u2026')
-  });
+  const tinyLink = { background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: C.muted, fontSize: 11, textDecoration: 'underline' };
+  const blockExtra = (i, blk) => {
+    const own = enText(i);   // the book's own translation for this paragraph, if any
+    return {
+      // A dark arrow alone = the book's own translation. "MTL" beside a grey arrow =
+      // machine translation, so the source is known before tapping.
+      side: React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide translation' : 'Show translation',
+        style: { flexShrink: 0, height: 24, marginTop: 10, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
+          display: 'inline-flex', alignItems: 'center', gap: 3, color: tlOpen[i] ? C.accent : (own != null ? C.ink : C.muted) } },
+        own == null && React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, lineHeight: 1 } }, 'MTL'),
+        React.createElement('span', { style: { fontSize: 16, lineHeight: 1, display: 'inline-block', width: 14, textAlign: 'center',
+          transform: tlOpen[i] ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '\u203a')),
+      below: tlOpen[i] && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 44px 6px 0' } },
+        own != null
+          ? React.createElement(React.Fragment, null, own,
+              React.createElement('div', { style: { fontSize: 11, marginTop: 4, display: 'flex', gap: 10, alignItems: 'center' } },
+                React.createElement('span', null, 'Wrong paragraph?'),
+                React.createElement('button', { onClick: () => nudge(i, -1), style: tinyLink }, 'Use previous'),
+                React.createElement('button', { onClick: () => nudge(i, 1), style: tinyLink }, 'Use next')))
+          : tl[i] ? tl[i]
+          : tlState[i] === 'quota' ? 'The monthly translation limit has been reached.'
+          : tlState[i] === 'failed' ? 'Could not translate this paragraph. Tap the arrow twice to try again.'
+          : 'Translating\u2026')
+    };
+  };
   // Go to the remembered paragraph (or the top of a chapter opened fresh).
   React.useEffect(() => {
     if (!paras) return;
@@ -5143,6 +5267,51 @@ function BookChapter({ book, ch, onBack, onGo, onPos, readerProps }) {
     React.createElement('button', { onClick: onBack,
       style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, alignSelf: 'flex-start' } }, '← Back'),
     React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink } }, book.chapters[ch]),
+    book.tr && paras && (() => {
+      const off = !!(book.trOff && book.trOff[ch]);
+      const setMap = (field, fn) => { const m = { ...(book[field] || {}) }; fn(m); onPatch({ [field]: m }); };
+      const moveCh = (d) => setMap('trCh', m => { m[ch] = (m[ch] || 0) + d; if (!m[ch]) delete m[ch]; });
+      const setOff = (v) => setMap('trOff', m => { if (v) m[ch] = true; else delete m[ch]; });
+      const resetAdj = () => setMap('trAdj', m => { delete m[ch]; });
+      const setJoin = (n) => setMap('trJoin', m => { if (n > 0) m[ch] = n; else delete m[ch]; });
+      const setCont = (c, v) => setMap('trCont', m => { if (v) m[c] = true; else delete m[c]; });
+      const total = bookShiftAt(adj, 1e9);
+      const nextCont = !!(book.trCont && book.trCont[ch + 1]);   // the next chapter carries on in this English chapter
+      const used = (contStart || 0) + paras.length + total;       // English paragraphs this chapter reaches
+      // After your corrections, do the two sides have the same number of paragraphs?
+      const differ = !off && en && contStart != null && !nextCont && used !== en.length;
+      const near = (a, b2) => Math.abs(a - b2) <= Math.max(2, Math.round(b2 * 0.05));
+      const lastEn = enCh + join;
+      const nextEnLen = book.tr.counts[lastEn + 1];
+      // Suggestions, only when the counts point clearly one way.
+      const suggestJoin = differ && nextEnLen != null && used > en.length && near(en.length + nextEnLen, used);
+      const suggestCont = differ && !join && nextLen != null && used < en.length && near(used + nextLen, en.length);
+      const step = (label, d, title) => React.createElement('button', { onClick: () => moveCh(d), title,
+        style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '1px 7px', fontSize: 12, cursor: 'pointer' } }, label);
+      const link = (label, onClick) => React.createElement('button', { key: label, onClick, style: tinyLink }, label);
+      const title = enCh < 0 ? 'No matching chapter in the translation'
+        : `Translation: ${book.tr.titles[enCh]}${join ? ` + ${join} more` : ''}${cont ? ' (continued)' : ''}`;
+      return React.createElement('div', { style: { fontSize: 12, color: C.muted, display: 'flex', flexDirection: 'column', gap: 5 } },
+        off
+          ? React.createElement('div', null, 'Machine translation for this chapter. ', link('Use the uploaded translation', () => setOff(false)))
+          : React.createElement(React.Fragment, null,
+              React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                step('\u2039', -1, 'Previous chapter of the translation'),
+                React.createElement('div', { style: { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
+                step('\u203a', 1, 'Next chapter of the translation')),
+              React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '4px 12px' } },
+                (enCh >= 0 && lastEn < book.tr.titles.length - 1) && link('Join next', () => setJoin(join + 1)),
+                join > 0 && link('Split', () => setJoin(join - 1)),
+                cont ? link('Start a new translation chapter', () => setCont(ch, false))
+                     : (ch > 0 && !join) && link('Continue previous', () => setCont(ch, true)),
+                link('Use MTL', () => setOff(true)))),
+        suggestJoin && React.createElement('div', null, `This chapter looks like it continues in "${book.tr.titles[lastEn + 1]}". `, link('Join them', () => setJoin(join + 1))),
+        suggestCont && React.createElement('div', null, 'This translation chapter looks like it also covers the next chapter. ', link('Continue it there', () => setCont(ch + 1, true))),
+        (differ && !suggestJoin && !suggestCont) && React.createElement('div', { style: { color: C.wrong } },
+          `Paragraph counts differ (${used} here, ${en.length} in the translation), so some lines may be off.`),
+        (adj && Object.keys(adj).length > 0) && React.createElement('div', null, 'Paragraph shifts applied. ', link('Reset', resetAdj))
+      );
+    })(),
     paras === undefined
       ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13 } }, 'Loading…')
       : paras === null
@@ -5180,10 +5349,10 @@ function BooksMode({ switchEl, readerProps }) {
   }, [books]);
 
   // Save every chapter on this device and upload it; four uploads at a time.
-  const storeBook = async (id, chapters, cover, label) => {
+  const storeBook = async (id, chapters, cover, label, keyFn) => {
     let ok = true, done = 0;
     const jobs = chapters.map((c, i) => async () => {
-      const key = bookChapterKey(id, i);
+      const key = (keyFn || bookChapterKey)(id, i);
       await bookLocalPut(key, c);
       if (!(await bookPush(key, c))) ok = false;
       done++; setBusy(`${label} ${done}/${chapters.length}`);
@@ -5210,13 +5379,46 @@ function BooksMode({ switchEl, readerProps }) {
     }
     setBusy('');
   };
+  // Attach an English edition of the same book. Chapters are matched one to one
+  // (after skipping extra pages at the front); nothing in the book itself changes.
+  const trFileRef = React.useRef(null);
+  const addTranslation = async (book, file) => {
+    if (!file) return;
+    setError(''); setBusy('Opening translation\u2026');
+    try {
+      const t = await parseEpub(file);
+      if (!t.chapters.length) throw new Error('No readable text was found in this file.');
+      const srcCounts = [];
+      for (let i = 0; i < book.chapters.length; i++) { const c = await bookGet(bookChapterKey(book.id, i)); srcCounts.push(Array.isArray(c) ? c.length : 0); }
+      const enCounts = t.chapters.map(c => c.paras.length);
+      const ok = await storeBook(book.id, t.chapters.map(c => c.paras), null, 'Saving translation', bookEnKey);
+      saveBooks(booksRef.current.map(b => b.id === book.id
+        ? { ...b, tr: { titles: t.chapters.map(c => c.title), counts: enCounts, base: bookAlignBase(book.chapters, t.chapters.map(c => c.title), srcCounts, enCounts) }, trCh: {}, trAdj: {}, trOff: {}, trJoin: {}, trCont: {}, unsynced: b.unsynced || !ok }
+        : b));
+    } catch (e) {
+      setError((e && e.message) || 'Could not open this file.');
+    }
+    setBusy('');
+  };
+  const removeTranslation = (book) => {
+    askConfirm('Remove the uploaded translation from this book?', { confirmLabel: 'Remove', danger: true }).then(ok => {
+      if (!ok) return;
+      saveBooks(booksRef.current.map(b => { if (b.id !== book.id) return b; const n = { ...b }; delete n.tr; delete n.trCh; delete n.trAdj; delete n.trOff; delete n.trJoin; delete n.trCont; return n; }));
+    });
+  };
   const retrySync = async (book) => {
     setBusy('Uploading…');
     const chapters = [];
     for (let i = 0; i < book.chapters.length; i++) chapters.push(await bookLocalGet(bookChapterKey(book.id, i)));
     if (chapters.some(c => c == null)) { setBusy(''); setError('Some chapters are missing on this device.'); return; }
     const ok = await storeBook(book.id, chapters, book.hasCover ? await bookLocalGet(bookCoverKey(book.id)) : null, 'Uploading chapter');
-    saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, unsynced: !ok } : b));
+    let ok2 = true;
+    if (book.tr) {
+      const en = [];
+      for (let i = 0; i < book.tr.titles.length; i++) en.push(await bookLocalGet(bookEnKey(book.id, i)));
+      ok2 = en.every(c => c != null) && await storeBook(book.id, en, null, 'Uploading translation', bookEnKey);
+    }
+    saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, unsynced: !(ok && ok2) } : b));
     setBusy('');
   };
   const removeBook = (book) => {
@@ -5243,7 +5445,8 @@ function BooksMode({ switchEl, readerProps }) {
     return React.createElement(BookChapter, { key: book.id + ':' + nav.ch, book, ch: nav.ch, readerProps,
       onBack: () => { setNav({ view: 'book', bookId: book.id, ch: nav.ch }); window.scrollTo(0, 0); },
       onGo: (to) => openChapter(book, to),
-      onPos: (ch, para) => setPos(book.id, ch, para) });
+      onPos: (ch, para) => setPos(book.id, ch, para),
+      onPatch: (patch) => saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, ...patch } : b)) });
   }
 
   if (nav.view === 'book' && book) {
@@ -5261,7 +5464,15 @@ function BooksMode({ switchEl, readerProps }) {
           React.createElement('div', { style: { fontSize: 17, fontWeight: 700, color: C.ink, lineHeight: 1.4 } }, book.title),
           book.author && React.createElement('div', { style: { fontSize: 13, color: C.muted, marginTop: 4 } }, book.author),
           React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 6 } },
-            `${book.chapters.length} chapter${book.chapters.length === 1 ? '' : 's'} · ${book.lang === 'zh' ? '中文' : '日本語'}`)
+            `${book.chapters.length} chapter${book.chapters.length === 1 ? '' : 's'} · ${book.lang === 'zh' ? '中文' : '日本語'}`),
+          React.createElement('input', { ref: trFileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
+            onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addTranslation(book, f); } }),
+          React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 6 } },
+            book.tr
+              ? React.createElement(React.Fragment, null, 'English translation added · ',
+                  React.createElement('span', { onClick: () => !busy && removeTranslation(book), style: { textDecoration: 'underline', cursor: 'pointer' } }, 'Remove'))
+              : React.createElement('span', { onClick: () => !busy && trFileRef.current && trFileRef.current.click(),
+                  style: { textDecoration: 'underline', cursor: 'pointer' } }, 'Add English translation'))
         )
       ),
       book.unsynced && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } },
