@@ -23,7 +23,7 @@
      where centered punctuation is correct. */
   :lang(zh) { font-family: 'Segoe UI', system-ui, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif; }
   ruby { ruby-align: center; }
-  ruby rt { font-size: 0.6em; color: #8a8478; line-height: 1; user-select: none; }
+  ruby rt { font-size: 0.6em; color: var(--reading-color, #8a8478); line-height: 1; user-select: none; }
   /* "Disable automatic furigana / pinyin" (processed text only). rt is always
      rendered so lines never reflow; only visibility flips. Japanese furigana is a
      plain rt; Chinese pinyin is rt.py, so each can be hidden independently. When a
@@ -527,6 +527,8 @@ function applyTheme(name) {
   Object.keys(src).forEach(k => { C[k] = src[k]; });
   localStorage.setItem(THEME_KEY, name);
   document.body.style.background = C.paper;
+  // Furigana and pinyin follow the theme (the same colour as translation text).
+  try { document.documentElement.style.setProperty('--reading-color', C.muted); } catch (e) {}
   // Update the mobile status-bar / address-bar tint to match the header.
   try {
     let meta = document.querySelector('meta[name="theme-color"]');
@@ -5421,7 +5423,6 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const mtlAlways = !book.tr && !!book.tlKeepOpen && saved && !editing;
     const showMtl = offerMtl && (tlOpen[i] || mtlAlways);
     const mv = (j, label, op) => React.createElement('button', { key: op, onClick: () => moveEn(j, op), style: tinyLink }, label);
-    const undo = (j) => (lastFix === j && undoRef.current.length > 0) && React.createElement('button', { key: 'undo', onClick: undoFix, style: { ...tinyLink, color: C.accent, fontWeight: 600 } }, 'Undo');
     const arrow = (open, glyph) => React.createElement('span', { style: { fontSize: 16, lineHeight: 1, display: 'inline-block', width: 14, textAlign: 'center',
       transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, glyph || '›');
     const sideBtn = { height: 26, minWidth: 40, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
@@ -5443,8 +5444,8 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
               React.createElement('div', { style: it.removed ? { textDecoration: 'line-through', opacity: 0.55 } : null }, it.text),
               React.createElement('div', { style: { fontSize: 11, marginTop: 2, display: 'flex', flexWrap: 'wrap', gap: '2px 12px', alignItems: 'center' } },
                 it.removed
-                  ? [mv(it.j, 'Restore', 'restore'), undo(it.j)]
-                  : [mv(it.j, 'Move up and shift', 'upAll'), mv(it.j, 'Move down and shift', 'downAll'), mv(it.j, 'Move up', 'up'), mv(it.j, 'Move down', 'down'), mv(it.j, 'Remove', 'remove'), undo(it.j)])))
+                  ? [mv(it.j, 'Restore', 'restore')]
+                  : [mv(it.j, 'Move up and shift', 'upAll'), mv(it.j, 'Move down and shift', 'downAll'), mv(it.j, 'Move up', 'up'), mv(it.j, 'Move down', 'down'), mv(it.j, 'Remove', 'remove')])))
           : (own || []).map((t, k) => React.createElement('div', { key: k, style: { marginTop: k ? 6 : 0 } }, t))),
         showMtl && React.createElement('div', { style: { marginTop: showOwn ? 8 : 0 } },
           showOwn && React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, color: C.gold, marginRight: 6 } }, 'MTL'),
