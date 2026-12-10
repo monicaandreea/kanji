@@ -1913,6 +1913,23 @@ function Collapsible({ title, count, children }) {
   );
 }
 
+// Set by App: lets the word popups mark a saved word as mastered.
+let _mastery = null; // { is(id), mark(id) }
+// Small check button shown beside "Already in your words" / "Added" in the word
+// popups: marks that saved word as mastered (filled once it is).
+function MasterCheck({ item }) {
+  const [done, setDone] = React.useState(false);
+  React.useEffect(() => { setDone(false); }, [item && item.id]);
+  if (!item || !_mastery) return null;
+  const mastered = done || _mastery.is(item.id);
+  return React.createElement('button', {
+    onClick: mastered ? undefined : () => { _mastery.mark(item.id); setDone(true); },
+    disabled: mastered, title: mastered ? 'Mastered' : 'Mark as mastered',
+    style: { flexShrink: 0, width: 46, borderRadius: 8, fontSize: 16, fontWeight: 700, lineHeight: 1,
+      border: `1px solid ${C.correct}`, background: mastered ? C.correct : 'transparent',
+      color: mastered ? 'white' : C.correct, cursor: mastered ? 'default' : 'pointer' } }, '✓');
+}
+
 function WordPopup({ token, onClose, onAdd, existing }) {
   const [info, setInfo] = React.useState(undefined);
   const [added, setAdded] = React.useState(false);
@@ -2087,11 +2104,14 @@ function WordPopup({ token, onClose, onAdd, existing }) {
         )
       ),
 
-      React.createElement('button', {
-        onClick: (alreadyHave || added || loading) ? undefined : doAdd,
-        disabled: alreadyHave || added || loading,
-        style: { ...btn((alreadyHave || added || loading) ? C.line : C.accent, 'white'), flex: 'unset', width: '100%', marginTop: 14 }
-      }, addLabel)
+      React.createElement('div', { style: { display: 'flex', gap: 8, marginTop: 14 } },
+        React.createElement('button', {
+          onClick: (alreadyHave || added || loading) ? undefined : doAdd,
+          disabled: alreadyHave || added || loading,
+          style: { ...btn((alreadyHave || added || loading) ? C.line : C.accent, 'white'), flex: 1, minWidth: 0 }
+        }, addLabel),
+        React.createElement(MasterCheck, { item: (existing || []).find(w => w.word === lookup) })
+      )
         )
     )
   );
@@ -2287,11 +2307,14 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict }) {
         // Same button and labels as adding a Japanese word from a text.
         const alreadyHave = _zhSave.has(entry.simp) && !added;
         const label = alreadyHave ? 'Already in your words' : added ? '✓ Added' : '+ Add to my words';
-        return React.createElement('button', {
-          onClick: (alreadyHave || added) ? undefined : () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs }); setAdded(true); },
-          disabled: alreadyHave || added,
-          style: { ...btn((alreadyHave || added) ? C.line : C.accent, 'white'), flex: 'unset', width: '100%', marginTop: 14 } },
-          label);
+        return React.createElement('div', { style: { display: 'flex', gap: 8, marginTop: 14 } },
+          React.createElement('button', {
+            onClick: (alreadyHave || added) ? undefined : () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs }); setAdded(true); },
+            disabled: alreadyHave || added,
+            style: { ...btn((alreadyHave || added) ? C.line : C.accent, 'white'), flex: 1, minWidth: 0 } },
+            label),
+          React.createElement(MasterCheck, { item: (_zhSave.list || []).find(x => x.word === entry.simp) })
+        );
       })(),
       React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, divider: true })
     )
@@ -5666,6 +5689,7 @@ function App() {
     setActiveIds(nextDeck);
     persistDeck(nextDeck);
   };
+  _mastery = { is: (id) => wordMastered(progress[id] || {}, masteryTarget), mark: markMastered };
   const logout = () => {
     askConfirm('Log out on this device? Make sure you have saved your Sync ID. It’s the only way to log back in. Your data stays safe in the cloud.', { confirmLabel: 'Log out' }).then(ok => {
       if (!ok) return;
