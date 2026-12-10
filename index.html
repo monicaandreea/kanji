@@ -4845,6 +4845,8 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
 const BOOKS_KEY = "kanji-books-v1";
 const bookChapterKey = (id, i) => `kanji-book-${id}-${i}`;
 const bookCoverKey = (id) => `kanji-book-${id}-cover`;
+// A replaced cover gets a new key, so other devices fetch it instead of reusing the old one.
+const bookCoverKeyOf = (b) => b.coverTs ? `kanji-book-${b.id}-cover-${b.coverTs}` : bookCoverKey(b.id);
 const bookTlKey = (id, i) => `kanji-book-${id}-tl-${i}`;
 const bookEnKey = (id, i) => `kanji-book-${id}-en-${i}`;   // a chapter of the uploaded English edition
 // Sum of the "from here onward" shifts that apply at index i ({ fromIndex: delta }).
@@ -5099,17 +5101,26 @@ async function parseEpub(file) {
   return { title: first('title') || file.name.replace(/\.epub$/i, ''), author: first('creator'), lang, cover, chapters };
 }
 
-function BookCover({ src, title, width }) {
+function BookCover({ src, title, width, tags }) {
   const base = { width: width || '100%', aspectRatio: '2 / 3', borderRadius: 6, border: `1px solid ${C.line}`, overflow: 'hidden', flexShrink: 0, boxSizing: 'border-box' };
-  if (src) return React.createElement('img', { src, alt: '', style: { ...base, objectFit: 'cover', display: 'block' } });
-  return React.createElement('div', { style: { ...base, background: C.paperDark, color: C.ink, display: 'flex', alignItems: 'center', justifyContent: 'center',
-    padding: 8, textAlign: 'center', fontSize: 12, fontWeight: 600, lineHeight: 1.4, overflowWrap: 'anywhere' } }, title);
+  const inner = src
+    ? React.createElement('img', { src, alt: '', style: { ...base, objectFit: 'cover', display: 'block' } })
+    : React.createElement('div', { style: { ...base, background: C.paperDark, color: C.ink, display: 'flex', alignItems: 'center', justifyContent: 'center',
+        padding: 8, textAlign: 'center', fontSize: 12, fontWeight: 600, lineHeight: 1.4, overflowWrap: 'anywhere' } }, title);
+  if (!tags || !tags.length) return inner;
+  // Small tags over the bottom-left corner of the cover.
+  return React.createElement('div', { style: { position: 'relative', width: width || '100%' } },
+    inner,
+    React.createElement('div', { style: { position: 'absolute', left: 5, bottom: 5, right: 5, display: 'flex', gap: 3, flexWrap: 'wrap' } },
+      tags.map(t => React.createElement('span', { key: t, style: { background: 'rgba(46,26,62,0.82)', color: '#fff', fontSize: 8.5, fontWeight: 600,
+        letterSpacing: 0.6, padding: '2px 5px', borderRadius: 4, lineHeight: 1.3 } }, t))));
 }
 
 // One chapter, rendered with the same reader as saved texts. Remembers the
 // paragraph you are on and returns to it.
 function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
   const [paras, setParas] = React.useState(undefined); // undefined = loading, null = unavailable
+  const [editing, setEditing] = React.useState(false);   // Edit mode: line the uploaded translation up
   const boxRef = React.useRef(null);
   const posRef = React.useRef(0);
   // English per paragraph: fetched the first time you open one, then kept with the
@@ -5196,29 +5207,39 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
       } else setTlState(prev => ({ ...prev, [i]: r.error }));
     });
   };
+  // Switching Edit mode on or off changes the page height, so stay on the same paragraph.
+  const toggleEditing = () => {
+    const at = posRef.current;
+    setEditing(v => !v);
+    if (!at) return;
+    [0, 80, 250].forEach(ms => setTimeout(() => {
+      const el = boxRef.current && boxRef.current.querySelector(`[data-blk="${at}"]`);
+      if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 80);
+    }, ms));
+  };
   const tinyLink = { background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: C.muted, fontSize: 11, textDecoration: 'underline' };
   const blockExtra = (i, blk) => {
     const own = enText(i);   // the book's own translation for this paragraph, if any
+    const open = (editing && own != null) || tlOpen[i];   // Edit mode shows every book translation
     return {
       // A dark arrow alone = the book's own translation. "MTL" beside a grey arrow =
       // machine translation, so the source is known before tapping.
-      side: React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide translation' : 'Show translation',
+      side: (editing && own != null) ? null : React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide translation' : 'Show translation',
         style: { flexShrink: 0, height: 24, marginTop: 10, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
           display: 'inline-flex', alignItems: 'center', gap: 3, color: tlOpen[i] ? C.accent : (own != null ? C.ink : C.muted) } },
         own == null && React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, lineHeight: 1 } }, 'MTL'),
         React.createElement('span', { style: { fontSize: 16, lineHeight: 1, display: 'inline-block', width: 14, textAlign: 'center',
-          transform: tlOpen[i] ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '\u203a')),
-      below: tlOpen[i] && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 44px 6px 0' } },
+          transform: tlOpen[i] ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '›')),
+      below: open && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 44px 6px 0' } },
         own != null
           ? React.createElement(React.Fragment, null, own,
-              React.createElement('div', { style: { fontSize: 11, marginTop: 4, display: 'flex', gap: 10, alignItems: 'center' } },
-                React.createElement('span', null, 'Wrong paragraph?'),
+              editing && React.createElement('div', { style: { fontSize: 11, marginTop: 4, display: 'flex', gap: 12, alignItems: 'center' } },
                 React.createElement('button', { onClick: () => nudge(i, -1), style: tinyLink }, 'Use previous'),
                 React.createElement('button', { onClick: () => nudge(i, 1), style: tinyLink }, 'Use next')))
           : tl[i] ? tl[i]
           : tlState[i] === 'quota' ? 'The monthly translation limit has been reached.'
           : tlState[i] === 'failed' ? 'Could not translate this paragraph. Tap the arrow twice to try again.'
-          : 'Translating\u2026')
+          : 'Translating…')
     };
   };
   // Go to the remembered paragraph (or the top of a chapter opened fresh).
@@ -5256,18 +5277,9 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
   }, [paras, ch]);
   const text = React.useMemo(() => (paras || []).map(p => (book.lang === 'zh' ? 'zh>' : '') + p).join('\n\n'), [paras, book.lang]);
   const blocks = React.useMemo(() => toParas(text), [text]);
-  const navBtn = (label, to) => React.createElement('button', { onClick: () => to != null && onGo(to), disabled: to == null,
-    style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '8px 14px', fontSize: 13,
-      cursor: to == null ? 'default' : 'pointer', color: to == null ? C.line : C.ink } }, label);
-  const nav = React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
-    navBtn('Previous', ch > 0 ? ch - 1 : null),
-    React.createElement('div', { style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
-    navBtn('Next', ch < book.chapters.length - 1 ? ch + 1 : null));
-  return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
-    React.createElement('button', { onClick: onBack,
-      style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, alignSelf: 'flex-start' } }, '← Back'),
-    React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink } }, book.chapters[ch]),
-    book.tr && paras && (() => {
+  // Everything for lining the translation up with this chapter. It is shown only
+  // in Edit mode; while reading, the word "Edit" turns red if the counts differ.
+  const trInfo = (book.tr && paras) ? (() => {
       const off = !!(book.trOff && book.trOff[ch]);
       const setMap = (field, fn) => { const m = { ...(book[field] || {}) }; fn(m); onPatch({ [field]: m }); };
       const moveCh = (d) => setMap('trCh', m => { m[ch] = (m[ch] || 0) + d; if (!m[ch]) delete m[ch]; });
@@ -5287,31 +5299,49 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
       const suggestJoin = differ && nextEnLen != null && used > en.length && near(en.length + nextEnLen, used);
       const suggestCont = differ && !join && nextLen != null && used < en.length && near(used + nextLen, en.length);
       const step = (label, d, title) => React.createElement('button', { onClick: () => moveCh(d), title,
-        style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '1px 7px', fontSize: 12, cursor: 'pointer' } }, label);
+        style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '4px 9px', fontSize: 12, cursor: 'pointer', flexShrink: 0 } }, label);
       const link = (label, onClick) => React.createElement('button', { key: label, onClick, style: tinyLink }, label);
-      const title = enCh < 0 ? 'No matching chapter in the translation'
-        : `Translation: ${book.tr.titles[enCh]}${join ? ` + ${join} more` : ''}${cont ? ' (continued)' : ''}`;
-      return React.createElement('div', { style: { fontSize: 12, color: C.muted, display: 'flex', flexDirection: 'column', gap: 5 } },
+      const title = enCh < 0 ? 'No matching chapter'
+        : `${book.tr.titles[enCh]}${join ? ` + ${join} more` : ''}${cont ? ' (continued)' : ''}`;
+      const el = React.createElement('div', { style: { background: C.paperDark, borderRadius: 10, padding: '12px 14px', fontSize: 12, color: C.muted, display: 'flex', flexDirection: 'column', gap: 8 } },
+        React.createElement('div', { style: { fontSize: 10, fontWeight: 600, letterSpacing: 1, textTransform: 'uppercase' } }, 'Translation chapter used here'),
         off
           ? React.createElement('div', null, 'Machine translation for this chapter. ', link('Use the uploaded translation', () => setOff(false)))
           : React.createElement(React.Fragment, null,
-              React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-                step('\u2039', -1, 'Previous chapter of the translation'),
-                React.createElement('div', { style: { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
-                step('\u203a', 1, 'Next chapter of the translation')),
+              React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                step('Previous', -1, 'Use the previous chapter of the translation'),
+                React.createElement('div', { style: { flex: 1, minWidth: 0, color: C.ink, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
+                step('Next', 1, 'Use the next chapter of the translation')),
               React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '4px 12px' } },
-                (enCh >= 0 && lastEn < book.tr.titles.length - 1) && link('Join next', () => setJoin(join + 1)),
+                (enCh >= 0 && lastEn < book.tr.titles.length - 1) && link('Join next chapter', () => setJoin(join + 1)),
                 join > 0 && link('Split', () => setJoin(join - 1)),
                 cont ? link('Start a new translation chapter', () => setCont(ch, false))
                      : (ch > 0 && !join) && link('Continue previous', () => setCont(ch, true)),
-                link('Use MTL', () => setOff(true)))),
+                link('Use MTL instead', () => setOff(true)))),
         suggestJoin && React.createElement('div', null, `This chapter looks like it continues in "${book.tr.titles[lastEn + 1]}". `, link('Join them', () => setJoin(join + 1))),
         suggestCont && React.createElement('div', null, 'This translation chapter looks like it also covers the next chapter. ', link('Continue it there', () => setCont(ch + 1, true))),
         (differ && !suggestJoin && !suggestCont) && React.createElement('div', { style: { color: C.wrong } },
-          `Paragraph counts differ (${used} here, ${en.length} in the translation), so some lines may be off.`),
+          `Paragraph counts differ (${used} here, ${en.length} in the translation).`),
         (adj && Object.keys(adj).length > 0) && React.createElement('div', null, 'Paragraph shifts applied. ', link('Reset', resetAdj))
       );
-    })(),
+      return { differ: !!differ, el };
+  })() : null;
+  const navBtn = (label, to) => React.createElement('button', { onClick: () => to != null && onGo(to), disabled: to == null,
+    style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '8px 14px', fontSize: 13,
+      cursor: to == null ? 'default' : 'pointer', color: to == null ? C.line : C.ink } }, label);
+  const nav = React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
+    navBtn('Previous', ch > 0 ? ch - 1 : null),
+    React.createElement('div', { style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
+    navBtn('Next', ch < book.chapters.length - 1 ? ch + 1 : null));
+  return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+    React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
+      React.createElement('button', { onClick: onBack,
+        style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back'),
+      trInfo && React.createElement('button', { onClick: toggleEditing,
+        style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0,
+          color: (!editing && trInfo.differ) ? C.wrong : C.muted } }, editing ? 'Done' : 'Edit')),
+    React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink } }, book.chapters[ch]),
+    (editing && trInfo) && trInfo.el,
     paras === undefined
       ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13 } }, 'Loading…')
       : paras === null
@@ -5342,14 +5372,15 @@ function BooksMode({ switchEl, readerProps }) {
   React.useEffect(() => {
     let alive = true;
     books.forEach(b => {
-      if (!b.hasCover || covers[b.id]) return;
-      bookGet(bookCoverKey(b.id)).then(v => { if (alive && v) setCovers(prev => ({ ...prev, [b.id]: v })); });
+      const k = bookCoverKeyOf(b);
+      if (!b.hasCover || covers[k]) return;
+      bookGet(k).then(v => { if (alive && v) setCovers(prev => ({ ...prev, [k]: v })); });
     });
     return () => { alive = false; };
   }, [books]);
 
   // Save every chapter on this device and upload it; four uploads at a time.
-  const storeBook = async (id, chapters, cover, label, keyFn) => {
+  const storeBook = async (id, chapters, cover, label, keyFn, coverKey) => {
     let ok = true, done = 0;
     const jobs = chapters.map((c, i) => async () => {
       const key = (keyFn || bookChapterKey)(id, i);
@@ -5357,7 +5388,7 @@ function BooksMode({ switchEl, readerProps }) {
       if (!(await bookPush(key, c))) ok = false;
       done++; setBusy(`${label} ${done}/${chapters.length}`);
     });
-    if (cover) jobs.push(async () => { await bookLocalPut(bookCoverKey(id), cover); if (!(await bookPush(bookCoverKey(id), cover))) ok = false; });
+    if (cover) jobs.push(async () => { const ck = coverKey || bookCoverKey(id); await bookLocalPut(ck, cover); if (!(await bookPush(ck, cover))) ok = false; });
     let next = 0;
     await Promise.all([0, 1, 2, 3].map(async () => { while (next < jobs.length) { const j = jobs[next++]; await j(); } }));
     return ok;
@@ -5370,7 +5401,7 @@ function BooksMode({ switchEl, readerProps }) {
       if (!b.chapters.length) throw new Error('No readable text was found in this file.');
       const id = 'b' + Date.now().toString(36);
       const ok = await storeBook(id, b.chapters.map(c => c.paras), b.cover, 'Saving chapter');
-      if (b.cover) setCovers(prev => ({ ...prev, [id]: b.cover }));
+      if (b.cover) setCovers(prev => ({ ...prev, [bookCoverKey(id)]: b.cover }));
       saveBooks([{ id, title: b.title, author: b.author, lang: b.lang, chapters: b.chapters.map(c => c.title),
         hasCover: !!b.cover, ts: Date.now(), last: null, unsynced: !ok }, ...booksRef.current]);
       setNav({ view: 'book', bookId: id, ch: 0 });
@@ -5382,6 +5413,28 @@ function BooksMode({ switchEl, readerProps }) {
   // Attach an English edition of the same book. Chapters are matched one to one
   // (after skipping extra pages at the front); nothing in the book itself changes.
   const trFileRef = React.useRef(null);
+  const coverFileRef = React.useRef(null);
+  const [bookEdit, setBookEdit] = React.useState(null);   // { title, author, cover } while the Edit book sheet is open
+  const openBookEdit = (book) => { setError(''); setBookEdit({ title: book.title || '', author: book.author || '', cover: null }); };
+  const pickCover = async (file) => {
+    if (!file) return;
+    const data = await epubCover(new Uint8Array(await file.arrayBuffer()), file.type);
+    if (data) setBookEdit(prev => prev && { ...prev, cover: data }); else setError('Could not read that image.');
+  };
+  const saveBookEdit = async (book) => {
+    const e = bookEdit; if (!e || !e.title.trim()) return;
+    const patch = { title: e.title.trim(), author: e.author.trim() };
+    if (e.cover) {
+      const next = { ...book, coverTs: Date.now() };
+      const k = bookCoverKeyOf(next);
+      await bookLocalPut(k, e.cover);
+      setCovers(prev => ({ ...prev, [k]: e.cover }));
+      patch.coverTs = next.coverTs; patch.hasCover = true;
+      bookPush(k, e.cover).then(ok => { if (!ok) saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, unsynced: true } : b)); });
+    }
+    saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, ...patch } : b));
+    setBookEdit(null);
+  };
   const addTranslation = async (book, file) => {
     if (!file) return;
     setError(''); setBusy('Opening translation\u2026');
@@ -5411,7 +5464,7 @@ function BooksMode({ switchEl, readerProps }) {
     const chapters = [];
     for (let i = 0; i < book.chapters.length; i++) chapters.push(await bookLocalGet(bookChapterKey(book.id, i)));
     if (chapters.some(c => c == null)) { setBusy(''); setError('Some chapters are missing on this device.'); return; }
-    const ok = await storeBook(book.id, chapters, book.hasCover ? await bookLocalGet(bookCoverKey(book.id)) : null, 'Uploading chapter');
+    const ok = await storeBook(book.id, chapters, book.hasCover ? await bookLocalGet(bookCoverKeyOf(book)) : null, 'Uploading chapter', null, bookCoverKeyOf(book));
     let ok2 = true;
     if (book.tr) {
       const en = [];
@@ -5424,6 +5477,7 @@ function BooksMode({ switchEl, readerProps }) {
   const removeBook = (book) => {
     askConfirm(`Delete "${book.title}"?`, { confirmLabel: 'Delete', danger: true }).then(ok => {
       if (!ok) return;
+      setBookEdit(null);
       saveBooks(booksRef.current.filter(b => b.id !== book.id));
       bookDeleteRemote(book.id);
       setNav({ view: 'shelf', bookId: null, ch: 0 });
@@ -5454,31 +5508,28 @@ function BooksMode({ switchEl, readerProps }) {
     return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
       React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
         backBtn(() => setNav({ view: 'shelf', bookId: null, ch: 0 })),
-        React.createElement('button', { onClick: () => last ? openChapter(book, last.ch, true) : openChapter(book, 0),
-          style: { background: 'none', border: 'none', color: C.accent, fontSize: 13, fontWeight: 600, cursor: 'pointer', padding: 0 } },
-          last ? `Continue Chapter ${last.ch + 1}` : 'Start reading')
+        React.createElement('div', { style: { display: 'flex', gap: 16, alignItems: 'center' } },
+          React.createElement('button', { onClick: () => last ? openChapter(book, last.ch, true) : openChapter(book, 0),
+            style: { background: 'none', border: 'none', color: C.accent, fontSize: 13, fontWeight: 600, cursor: 'pointer', padding: 0 } },
+            last ? `Continue Chapter ${last.ch + 1}` : 'Start reading'),
+          React.createElement('button', { onClick: () => openBookEdit(book),
+            style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, 'Edit'))
       ),
       React.createElement('div', { style: { display: 'flex', gap: 14, alignItems: 'flex-start' } },
-        React.createElement(BookCover, { src: covers[book.id], title: book.title, width: 84 }),
+        React.createElement(BookCover, { src: covers[bookCoverKeyOf(book)], title: book.title, width: 84 }),
         React.createElement('div', { style: { flex: 1, minWidth: 0 } },
           React.createElement('div', { style: { fontSize: 17, fontWeight: 700, color: C.ink, lineHeight: 1.4 } }, book.title),
           book.author && React.createElement('div', { style: { fontSize: 13, color: C.muted, marginTop: 4 } }, book.author),
           React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 6 } },
-            `${book.chapters.length} chapter${book.chapters.length === 1 ? '' : 's'} · ${book.lang === 'zh' ? '中文' : '日本語'}`),
-          React.createElement('input', { ref: trFileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
-            onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addTranslation(book, f); } }),
-          React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 6 } },
-            book.tr
-              ? React.createElement(React.Fragment, null, 'English translation added · ',
-                  React.createElement('span', { onClick: () => !busy && removeTranslation(book), style: { textDecoration: 'underline', cursor: 'pointer' } }, 'Remove'))
-              : React.createElement('span', { onClick: () => !busy && trFileRef.current && trFileRef.current.click(),
-                  style: { textDecoration: 'underline', cursor: 'pointer' } }, 'Add English translation'))
+            `${book.chapters.length} chapter${book.chapters.length === 1 ? '' : 's'}`),
+          React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 4 } },
+            `${book.lang === 'zh' ? '中文' : '日本語'}${book.tr ? ', English' : ''}`)
         )
       ),
       book.unsynced && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } },
         'Saved on this device only. ',
         React.createElement('span', { onClick: () => !busy && retrySync(book), style: { color: C.accent, fontWeight: 600, cursor: 'pointer' } }, 'Upload again')),
-      note,
+      !bookEdit && note,
       React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
         book.chapters.map((title, i) => {
           const on = last && last.ch === i;
@@ -5490,8 +5541,41 @@ function BooksMode({ switchEl, readerProps }) {
             on && React.createElement('span', { style: { background: C.paperDark, color: C.ink, fontSize: 10, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap', flexShrink: 0 } }, 'Last read'));
         })
       ),
-      React.createElement('div', { onClick: () => removeBook(book),
-        style: { textAlign: 'center', fontSize: 13, color: C.muted, cursor: 'pointer', marginTop: 4 } }, 'Delete book')
+      bookEdit && React.createElement('div', { onClick: () => !busy && setBookEdit(null),
+        style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' } },
+        React.createElement('div', { onClick: (e) => e.stopPropagation(),
+          style: { background: C.paper, borderRadius: '16px 16px 0 0', padding: 24, width: '100%', maxWidth: 480, maxHeight: '85vh', overflowY: 'auto' } },
+          React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 } },
+            React.createElement('div', { style: { fontSize: 26, fontWeight: 700, color: C.ink, lineHeight: 1.1 } }, 'Edit book'),
+            React.createElement('button', { onClick: () => !busy && setBookEdit(null), style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')),
+          React.createElement(FormField, { label: 'Title *', value: bookEdit.title, setter: (v) => setBookEdit(prev => ({ ...prev, title: v })), placeholder: 'Title', clearError: () => setError('') }),
+          React.createElement(FormField, { label: 'Author', value: bookEdit.author, setter: (v) => setBookEdit(prev => ({ ...prev, author: v })), placeholder: 'Author', clearError: () => setError('') }),
+          React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 6 } }, 'Cover'),
+          React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 14, marginBottom: 14 } },
+            React.createElement(BookCover, { src: bookEdit.cover || covers[bookCoverKeyOf(book)], title: bookEdit.title, width: 60 }),
+            React.createElement('input', { ref: coverFileRef, type: 'file', accept: 'image/*', style: { display: 'none' },
+              onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; pickCover(f); } }),
+            React.createElement('button', { onClick: () => coverFileRef.current && coverFileRef.current.click(),
+              style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer' } }, 'Change image')),
+          React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 6 } }, 'English translation'),
+          React.createElement('input', { ref: trFileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
+            onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addTranslation(book, f); } }),
+          React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14, fontSize: 13, color: C.muted } },
+            book.tr
+              ? React.createElement(React.Fragment, null, React.createElement('span', null, `Added (${book.tr.titles.length} chapters)`),
+                  React.createElement('button', { onClick: () => !busy && removeTranslation(book),
+                    style: { background: C.card, color: C.wrong, border: `1px solid ${C.wrong}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer' } }, 'Remove'))
+              : React.createElement('button', { onClick: () => !busy && trFileRef.current && trFileRef.current.click(),
+                  style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer' } }, 'Add EPUB')),
+          note && React.createElement('div', { style: { marginBottom: 12 } }, note),
+          React.createElement('div', { style: { display: 'flex', gap: 10 } },
+            React.createElement('button', { onClick: () => !busy && setBookEdit(null), style: btn(C.line, C.ink) }, 'Cancel'),
+            React.createElement('button', { onClick: () => !busy && saveBookEdit(book), disabled: !bookEdit.title.trim(),
+              style: btn(bookEdit.title.trim() ? C.accent : C.line, 'white') }, 'Save changes')),
+          React.createElement('div', { onClick: () => !busy && removeBook(book),
+            style: { textAlign: 'center', fontSize: 13, color: C.wrong, cursor: 'pointer', marginTop: 16 } }, 'Delete book')
+        )
+      )
     );
   }
 
@@ -5500,24 +5584,20 @@ function BooksMode({ switchEl, readerProps }) {
     switchEl,
     React.createElement('input', { ref: fileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
       onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addBook(f); } }),
-    React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
-      React.createElement('div', { style: { fontSize: 12, color: C.muted, textTransform: 'uppercase', letterSpacing: 1 } }, `Books (${books.length})`),
-      React.createElement('button', { onClick: () => !busy && fileRef.current && fileRef.current.click(), disabled: !!busy,
-        style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '5px 10px', fontSize: 12,
-          cursor: busy ? 'default' : 'pointer' } }, '+ Add')
-    ),
     note,
-    books.length === 0
-      ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13 } }, 'No books yet. Add an EPUB file to start.')
-      : React.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 } },
+    React.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 } },
           books.map(b => React.createElement('div', { key: b.id, onClick: () => setNav({ view: 'book', bookId: b.id, ch: 0 }),
             style: { cursor: 'pointer', minWidth: 0 } },
-            React.createElement(BookCover, { src: covers[b.id], title: b.title }),
+            React.createElement(BookCover, { src: covers[bookCoverKeyOf(b)], title: b.title,
+              tags: [b.last ? `CH${b.last.ch + 1}` : null, b.lang === 'zh' ? 'CN' : 'JPN', b.tr ? 'EN' : null].filter(Boolean) }),
             React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginTop: 6, lineHeight: 1.35,
-              display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } }, b.title),
-            React.createElement('div', { style: { fontSize: 11, color: C.muted, marginTop: 2 } },
-              b.last ? `Ch ${b.last.ch + 1} of ${b.chapters.length}` : `${b.chapters.length} chapters`)
-          ))
+              display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } }, b.title)
+          )),
+          // Add a book: an empty cover with a dashed outline, last on the shelf.
+          React.createElement('div', { key: 'add', onClick: () => !busy && fileRef.current && fileRef.current.click(), title: 'Add an EPUB book',
+            style: { cursor: busy ? 'default' : 'pointer', minWidth: 0 } },
+            React.createElement('div', { style: { width: '100%', aspectRatio: '2 / 3', borderRadius: 6, border: `1.5px dashed ${C.line}`, boxSizing: 'border-box',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.muted, fontSize: 26, fontWeight: 300 } }, '+'))
         )
   );
 }
