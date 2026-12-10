@@ -4849,46 +4849,27 @@ const bookCoverKey = (id) => `kanji-book-${id}-cover`;
 const bookCoverKeyOf = (b) => b.coverTs ? `kanji-book-${b.id}-cover-${b.coverTs}` : bookCoverKey(b.id);
 const bookTlKey = (id, i) => `kanji-book-${id}-tl-${i}`;
 const bookEnKey = (id, i) => `kanji-book-${id}-en-${i}`;   // a chapter of the uploaded English edition
-// Sum of the "from here onward" shifts that apply at index i ({ fromIndex: delta }).
-function bookShiftAt(map, i) {
-  let d = 0;
-  Object.keys(map || {}).forEach(k => { if (parseInt(k, 10) <= i) d += map[k]; });
-  return d;
+// ---- Matching an uploaded translation to the book -------------------------
+// book.trGroups = [{ s: [book chapter indexes], e: [translation chapter indexes] }, ...]
+// in reading order. Every book chapter is in exactly one group; a group with no
+// translation chapters uses machine translation. The two editions may cut the
+// text differently (seven short sections here, one long chapter there), so a
+// group can hold several chapters on either side.
+function bookDefaultGroups(book) {
+  const n = book.tr ? book.tr.titles.length : 0;
+  return book.chapters.map((t, i) => ({ s: [i], e: i < n ? [i] : [] }));
 }
-// Which chapter of the English edition belongs to chapter ch of the book.
-// base lines the two editions up (the English one often has extra pages in
-// front); trCh holds manual corrections from a chapter onward.
-// Two more things can differ between editions:
-//   trJoin[ch] = n  : n further English chapters belong to this chapter as well
-//                     ("Chapter 20 Part 1" + "Part 2" for one Chapter 20)
-//   trCont[ch]      : this chapter continues the previous chapter's English
-//                     chapter (the book splits a chapter the translation keeps whole)
-function bookEnChapter(book, ch) {
-  if (!book.tr) return -1;
-  let j = ch + (book.tr.base || 0) + bookShiftAt(book.trCh, ch);
-  Object.keys(book.trJoin || {}).forEach(k => { if (parseInt(k, 10) < ch) j += book.trJoin[k]; });
-  Object.keys(book.trCont || {}).forEach(k => { if (parseInt(k, 10) <= ch) j -= 1; });
-  return (j >= 0 && j < book.tr.titles.length) ? j : -1;
-}
-// Guess how far the English edition is offset: the shift under which the most
-// chapters have (nearly) the same number of paragraphs.
-function bookGuessBase(srcCounts, enCounts) {
-  let best = 0, bestScore = -1;
-  for (let k = -3; k <= 10; k++) {
-    let score = 0;
-    srcCounts.forEach((n, i) => {
-      const m = enCounts[i + k];
-      if (m != null && Math.abs(m - n) <= Math.max(2, Math.round(n * 0.05))) score++;
-    });
-    score -= Math.abs(k) * 0.5;   // prefer the smallest offset unless a bigger one clearly fits better
-    if (score > bestScore) { best = k; bestScore = score; }
-  }
-  return best;
-}
-// The chapter number in a title: "第二十章", "第20话", "Chapter 20 Part 1", "20. ..." -> 20.
+function bookGroups(book) { return (book.trGroups && book.trGroups.length) ? book.trGroups : bookDefaultGroups(book); }
+// Where a group's paragraph matching is stored; changing the group starts it fresh.
+const bookAlKey = (id, g) => `kanji-book-${id}-al-${g.s[0]}_${g.s.length}_${g.e.length ? g.e[0] : 'x'}_${g.e.length}`;
+// The chapter number in a title: "第二十章", "第20话", "Chapter 20 Part 1", "Chapter Two", "20. ..." -> a number.
 function bookTitleNumber(title) {
-  const t = (title || '').replace(/[\uff10-\uff19]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xfee0));
-  let m = /第\s*([0-9]+|[一二三四五六七八九十百千两零〇]+)\s*[章话話回节節卷幕]/.exec(t) || /chapter\s+([0-9]+)/i.exec(t) || /^\s*([0-9]+)\b/.exec(t);
+  const t = (title || '').replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xfee0));
+  const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+    'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
+  const w = /chapter\s+([a-z]+)/i.exec(t);
+  if (w && words.indexOf(w[1].toLowerCase()) >= 0) return words.indexOf(w[1].toLowerCase());
+  const m = /第\s*([0-9]+|[一二三四五六七八九十百千两零〇]+)\s*[章话話回节節卷幕]/.exec(t) || /chapter\s+([0-9]+)/i.exec(t) || /^\s*([0-9]+)\b/.exec(t);
   if (!m) return null;
   if (/^[0-9]+$/.test(m[1])) return parseInt(m[1], 10);
   const D = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }, U = { 十: 10, 百: 100, 千: 1000 };
@@ -4899,18 +4880,93 @@ function bookTitleNumber(title) {
   }
   return total + cur;
 }
-// Line the editions up by chapter number when both number their chapters (the
-// first number they share); otherwise fall back to comparing paragraph counts.
-function bookAlignBase(srcTitles, enTitles, srcCounts, enCounts) {
-  const enNums = enTitles.map(bookTitleNumber);
-  for (let i = 0; i < srcTitles.length; i++) {
-    const n = bookTitleNumber(srcTitles[i]);
-    if (n == null) continue;
-    const j = enNums.indexOf(n);
-    if (j >= 0) return j - i;
+// First guess at the groups: walk both books in order and pair up stretches of
+// similar length (in characters, scaled by how much longer the translation runs
+// overall). One side of a pair may be several chapters. Matching chapter numbers
+// in the titles count in a pair's favour.
+function bookAutoGroups(sTitles, sLens, eTitles, eLens) {
+  const n = sLens.length, m = eLens.length, MAXG = 30;
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const r = (sum(eLens) || 1) / (sum(sLens) || 1);
+  const sNum = sTitles.map(bookTitleNumber), eNum = eTitles.map(bookTitleNumber);
+  const fit = (S, E) => Math.abs(Math.log((E + 60) / (r * S + 60)));
+  const numFit = (i, j) => (sNum[i] == null || eNum[j] == null) ? 0 : (sNum[i] === eNum[j] ? -0.6 : 0.8);
+  const W = m + 1, INF = 1e9;
+  const cost = new Float64Array((n + 1) * W).fill(INF), from = new Int32Array((n + 1) * W * 2).fill(-1);
+  cost[0] = 0;
+  const relax = (i, j, i2, j2, c) => {
+    const k = i2 * W + j2, v = cost[i * W + j] + c;
+    if (v < cost[k]) { cost[k] = v; from[k * 2] = i; from[k * 2 + 1] = j; }
+  };
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) {
+    if (cost[i * W + j] >= INF) continue;
+    // Leaving a chapter out is cheap at the very start or end (contents pages,
+    // translator's notes, copyright) and dear in the middle of the book.
+    if (i < n) relax(i, j, i + 1, j, (j === 0 || j === m) ? 0.3 : 0.9);   // a chapter with no translation
+    if (j < m) relax(i, j, i, j + 1, (i === 0 || i === n) ? 0.1 : 0.6);   // a translation chapter left unused
+    if (i < n && j < m) {
+      let S = 0;
+      for (let a = 1; a <= MAXG && i + a <= n; a++) { S += sLens[i + a - 1]; relax(i, j, i + a, j + 1, fit(S, eLens[j]) + 0.02 * (a - 1) + numFit(i, j)); }
+      let E = eLens[j];
+      for (let b = 2; b <= MAXG && j + b <= m; b++) { E += eLens[j + b - 1]; relax(i, j, i + 1, j + b, fit(sLens[i], E) + 0.02 * (b - 1) + numFit(i, j)); }
+    }
   }
-  return bookGuessBase(srcCounts, enCounts);
-}   // a chapter's saved translations: { paragraph index: text }
+  const groups = [];
+  let i = n, j = m;
+  while (i > 0 || j > 0) {
+    const k = i * W + j, pi = from[k * 2], pj = from[k * 2 + 1];
+    if (pi < 0) break;
+    if (i > pi) {
+      const g = { s: [], e: [] };
+      for (let a = pi; a < i; a++) g.s.push(a);
+      for (let b = pj; b < j; b++) g.e.push(b);
+      groups.unshift(g);
+    }
+    i = pi; j = pj;
+  }
+  return groups.length ? groups : null;
+}
+// Line up the paragraphs of one group by length. Returns, for every paragraph of
+// the book, [first translation paragraph, how many]: usually one, sometimes two or
+// three (the translator split it), sometimes the same one as its neighbour (the
+// translator merged two), or none. null when the group is too long to work out.
+function bookAlignParas(src, en) {
+  const n = src.length, m = en.length;
+  if (!n || !m || n * m > 6000000) return null;
+  const sl = src.map(p => p.length), el = en.map(p => p.length);
+  const r = (el.reduce((a, b) => a + b, 0) || 1) / (sl.reduce((a, b) => a + b, 0) || 1);
+  const fit = (S, E) => Math.abs(Math.log((E + 10) / (r * S + 10)));
+  const W = m + 1, INF = 1e9;
+  const cost = new Float32Array((n + 1) * W).fill(INF), step = new Uint8Array((n + 1) * W);
+  cost[0] = 0;
+  // moves: [book paragraphs, translation paragraphs, extra cost]
+  const MOVES = [[1, 1, 0], [1, 2, 0.25], [2, 1, 0.25], [1, 3, 0.5], [3, 1, 0.5], [1, 0, 1.2], [0, 1, 1.2]];
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) {
+    const c0 = cost[i * W + j];
+    if (c0 >= INF) continue;
+    for (let k = 0; k < MOVES.length; k++) {
+      const a = MOVES[k][0], b = MOVES[k][1];
+      if (i + a > n || j + b > m) continue;
+      let S = 0, E = 0;
+      for (let x = 0; x < a; x++) S += sl[i + x];
+      for (let y = 0; y < b; y++) E += el[j + y];
+      const c = c0 + MOVES[k][2] + ((a && b) ? fit(S, E) : 0);
+      const t = (i + a) * W + (j + b);
+      if (c < cost[t]) { cost[t] = c; step[t] = k + 1; }
+    }
+  }
+  const out = new Array(n);
+  let i = n, j = m;
+  while (i > 0 || j > 0) {
+    const k = step[i * W + j] - 1;
+    if (k < 0) return null;
+    const a = MOVES[k][0], b = MOVES[k][1];
+    for (let x = 1; x <= a; x++) out[i - x] = [j - b, b];
+    i -= a; j -= b;
+  }
+  return out;
+}
+
 // Where you are in Books, kept while the tab is unmounted (e.g. a dictionary trip).
 let _booksNav = { view: 'shelf', bookId: null, ch: 0 };
 
@@ -5006,6 +5062,16 @@ function epubParagraphs(doc) {
   if (!body) return { paras: [], heading: '' };
   body.querySelectorAll('rt, rp, script, style').forEach(n => n.remove());
   body.querySelectorAll('br').forEach(n => n.replaceWith(doc.createTextNode('\n')));
+  // A table row is one paragraph (books set dialogue as "speaker | line" rows).
+  [...body.querySelectorAll('table')].filter(t => !t.querySelector('table')).forEach(t => {
+    const rows = [...t.querySelectorAll('tr')].map(tr => {
+      const cells = [...tr.children].map(c => (c.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+      const el = doc.createElementNS('http://www.w3.org/1999/xhtml', 'p');
+      el.textContent = cells.map((c, k) => (k < cells.length - 1 && !/[:：,，.。!?！？]$/.test(c)) ? c + ':' : c).join(' ');
+      return el;
+    });
+    t.replaceWith(...rows);
+  });
   const SEL = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, div, dt, dd, pre, td';
   let nodes = [...body.querySelectorAll(SEL)].filter(n => !n.querySelector(SEL));
   if (!nodes.length) nodes = [body];
@@ -5020,6 +5086,15 @@ function epubParagraphs(doc) {
     });
   });
   return { paras, heading };
+}
+// Tidy a table-of-contents label: stray object characters, and the spaces some
+// books put between every Japanese / Chinese character.
+function epubTitle(t) {
+  const clean = (t || '').replace(/\ufffc/g, '').replace(/\s+/g, ' ').trim();
+  const parts = clean.split(' ');
+  const single = parts.filter(x => /^[\u3040-\u9fff]$/.test(x)).length;
+  // "第一 章 変 な 家": spaced out character by character, so close it up.
+  return (parts.length >= 4 && single / parts.length >= 0.6) ? parts.join('') : clean;
 }
 async function epubCover(bytes, type) {
   try {
@@ -5057,7 +5132,7 @@ async function parseEpub(file) {
       const dir = navItem.path.includes('/') ? navItem.path.slice(0, navItem.path.lastIndexOf('/')) : '';
       [...epubParse(t).getElementsByTagNameNS('*', 'a')].forEach(a => {
         const href = a.getAttribute('href'); if (!href) return;
-        const k = epubPath(dir, href), label = (a.textContent || '').replace(/\s+/g, ' ').trim();
+        const k = epubPath(dir, href), label = epubTitle(a.textContent);
         if (label && !titles[k]) titles[k] = label;
       });
     }
@@ -5069,7 +5144,7 @@ async function parseEpub(file) {
       [...epubParse(t, true).getElementsByTagNameNS('*', 'navPoint')].forEach(np => {
         const c = np.getElementsByTagNameNS('*', 'content')[0], l = np.getElementsByTagNameNS('*', 'text')[0];
         if (!c || !l) return;
-        const k = epubPath(dir, c.getAttribute('src')), label = (l.textContent || '').replace(/\s+/g, ' ').trim();
+        const k = epubPath(dir, c.getAttribute('src')), label = epubTitle(l.textContent);
         if (label && !titles[k]) titles[k] = label;
       });
     }
@@ -5082,10 +5157,14 @@ async function parseEpub(file) {
     if (!t) continue;
     const { paras, heading } = epubParagraphs(epubParse(t));
     if (!paras.length) continue;
-    const title = titles[it.path] || heading || `Part ${chapters.length + 1}`;
+    const named = titles[it.path] || heading;
+    // A short title page followed by its untitled text: keep them as one chapter.
+    const prev = chapters[chapters.length - 1];
+    if (!named && prev && prev.titlePage) { prev.paras.push(...paras); prev.titlePage = false; continue; }
+    const title = named || `Part ${chapters.length + 1}`;
     // The chapter's own heading is shown as the page title, so don't repeat it.
     if (paras.length > 1 && paras[0] === title) paras.shift();
-    chapters.push({ title, paras });
+    chapters.push({ title, paras, titlePage: !!titles[it.path] && paras.length <= 3 && paras.join('').length < 200 });
   }
   // Language: the book's own tag, else guess (kana means Japanese).
   const tag = first('language').toLowerCase();
@@ -5118,7 +5197,7 @@ function BookCover({ src, title, width, tags }) {
 
 // One chapter, rendered with the same reader as saved texts. Remembers the
 // paragraph you are on and returns to it.
-function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
+function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps }) {
   const [paras, setParas] = React.useState(undefined); // undefined = loading, null = unavailable
   const [editing, setEditing] = React.useState(false);   // Edit mode: line the uploaded translation up
   const boxRef = React.useRef(null);
@@ -5137,55 +5216,69 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
     bookGet(bookTlKey(book.id, ch)).then(v => { if (alive && v && typeof v === 'object') { tlRef.current = { ...v, ...tlRef.current }; setTl(tlRef.current); } });
     return () => { alive = false; };
   }, [book.id, ch]);
-  // The uploaded English edition, when the book has one: its chapter for this
-  // chapter, and which of its paragraphs belongs to each paragraph here.
-  const enCh = (book.trOff && book.trOff[ch]) ? -1 : bookEnChapter(book, ch);
-  const join = (book.trJoin && book.trJoin[ch]) || 0;   // extra English chapters joined on
-  const cont = !!(book.trCont && book.trCont[ch]);       // continues the previous chapter's English chapter
-  const [en, setEn] = React.useState(null);      // the English paragraphs (joined chapters in one list), once loaded
+  // The uploaded translation, when the book has one. This chapter belongs to a
+  // group (see bookGroups): the group's chapters here, read as one run of
+  // paragraphs, are matched with the group's translation chapters read the same way.
+  const group = book.tr ? (bookGroups(book).find(g => g.s.includes(ch)) || null) : null;
+  const gKey = group ? bookAlKey(book.id, group) : '';
+  const [en, setEn] = React.useState(null);        // the group's translation paragraphs
+  const [gCounts, setGCounts] = React.useState(null); // paragraph count of each chapter in the group
+  const [gMap, setGMap] = React.useState(null);     // matching: per paragraph [first, count]; null = one to one
+  const gMapSave = React.useRef(null);
   React.useEffect(() => {
     let alive = true;
-    setEn(null);
-    if (enCh < 0) return;
-    const last = Math.min(enCh + join, book.tr.titles.length - 1);
-    const keys = []; for (let j = enCh; j <= last; j++) keys.push(bookEnKey(book.id, j));
-    Promise.all(keys.map(bookGet)).then(parts => { if (alive) setEn(parts.every(Array.isArray) ? [].concat(...parts) : null); });
+    setEn(null); setGCounts(null); setGMap(null);
+    if (!group) return;
+    if (group.e.length) Promise.all(group.e.map(j => bookGet(bookEnKey(book.id, j)))).then(parts => { if (alive) setEn(parts.every(Array.isArray) ? [].concat(...parts) : null); });
+    Promise.all(group.s.map(c => (book.counts && book.counts[c] != null) ? book.counts[c] : bookGet(bookChapterKey(book.id, c)).then(v => Array.isArray(v) ? v.length : 0)))
+      .then(cs => { if (alive) setGCounts(cs); });
+    bookGet(gKey).then(v => { if (alive && Array.isArray(v) && v.length) setGMap(v); });
     return () => { alive = false; };
-  }, [book.id, enCh, join]);
-  // When continuing the previous chapter's English chapter: how many of its
-  // paragraphs the earlier chapter(s) already used.
-  const [contStart, setContStart] = React.useState(cont ? null : 0);
-  React.useEffect(() => {
-    let alive = true;
-    if (!cont) { setContStart(0); return; }
-    setContStart(null);
-    (async () => {
-      let used = 0;
-      for (let c = ch - 1; c >= 0; c--) {
-        const ps = await bookGet(bookChapterKey(book.id, c));
-        used += (Array.isArray(ps) ? ps.length : 0) + bookShiftAt(book.trAdj && book.trAdj[c], 1e9);
-        if (!(book.trCont && book.trCont[c])) break;
-      }
-      if (alive) setContStart(used);
-    })();
-    return () => { alive = false; };
-  }, [book.id, ch, cont, book.trAdj]);
-  // Length of the next chapter here, to spot a chapter the translation keeps whole.
-  const [nextLen, setNextLen] = React.useState(null);
-  React.useEffect(() => {
-    let alive = true;
-    setNextLen(null);
-    if (book.tr && ch < book.chapters.length - 1) bookGet(bookChapterKey(book.id, ch + 1)).then(v => { if (alive && Array.isArray(v)) setNextLen(v.length); });
-    return () => { alive = false; };
-  }, [book.id, ch, !!book.tr]);
-  const adj = (book.trAdj && book.trAdj[ch]) || null;
-  const enText = (i) => { if (!en || contStart == null) return null; const t = en[contStart + i + bookShiftAt(adj, i)]; return t == null ? null : t; };
-  // "Use previous / next": move the translation by one from this paragraph onward.
-  const nudge = (i, d) => {
-    const next = { ...(adj || {}) };
-    next[i] = (next[i] || 0) + d;
-    if (!next[i]) delete next[i];
-    onPatch({ trAdj: { ...(book.trAdj || {}), [ch]: next } });
+  }, [book.id, gKey]);
+  const gTotal = gCounts ? gCounts.reduce((a, b) => a + b, 0) : 0;
+  const gOffset = (group && gCounts) ? gCounts.slice(0, group.s.indexOf(ch)).reduce((a, b) => a + b, 0) : 0;   // paragraphs of the group before this chapter
+  const rangeOf = (i) => { const k = gOffset + i; return gMap ? (gMap[k] || [k, 0]) : [k, 1]; };
+  // The translation paragraph(s) for paragraph i here, or null.
+  const enText = (i) => {
+    if (!en || !gCounts) return null;
+    const r = rangeOf(i);
+    const out = en.slice(Math.max(0, r[0]), Math.max(0, r[0] + r[1]));
+    return out.length ? out : null;
+  };
+  const saveMap = (next) => {
+    setGMap(next && next.length ? next : null);
+    bookLocalPut(gKey, next || []);
+    clearTimeout(gMapSave.current);
+    gMapSave.current = setTimeout(() => bookPush(gKey, next || []), 1500);
+  };
+  // Corrections to the matching, from paragraph i:
+  //   prev / next : use the previous / next translation paragraph, and move everything after along
+  //   addPrev / addNext : also show the neighbouring paragraph here (the translator split one in two)
+  //   remove : nothing belongs here; what was shown moves to the next paragraph
+  //   restore : undo a remove
+  const fixPara = (i, op) => {
+    const k = gOffset + i;
+    const m = (gMap || Array.from({ length: gTotal }, (x, a) => [a, 1])).map(r => [r[0], r[1]]);
+    if (!m[k]) return;
+    const shift = (from, d) => { for (let a = from; a < m.length; a++) m[a][0] += d; };
+    if (op === 'prev') shift(k, -1);
+    else if (op === 'next') shift(k, 1);
+    else if (op === 'addNext') { m[k][1] += 1; shift(k + 1, 1); }
+    else if (op === 'addPrev') { m[k][0] -= 1; m[k][1] += 1; }
+    else if (op === 'remove') { const n = m[k][1]; m[k][1] = 0; shift(k + 1, -n); }
+    else if (op === 'restore') { m[k][1] = 1; shift(k + 1, 1); }
+    saveMap(m);
+  };
+  // Work the matching out automatically for this group (asked for with a button).
+  const [autoNote, setAutoNote] = React.useState('');
+  const autoMatch = async () => {
+    if (!group || !en) return;
+    setAutoNote('Matching\u2026');
+    const parts = await Promise.all(group.s.map(c => bookGet(bookChapterKey(book.id, c))));
+    if (!parts.every(Array.isArray)) { setAutoNote('Could not load every chapter.'); return; }
+    const m = bookAlignParas([].concat(...parts), en);
+    if (!m) { setAutoNote('This match is too long to work out automatically.'); return; }
+    saveMap(m); setAutoNote('');
   };
   const toggleTl = (i, blk) => {
     if (tlOpen[i]) { setTlOpen(prev => ({ ...prev, [i]: false })); return; }
@@ -5208,8 +5301,15 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
     });
   };
   // Switching Edit mode on or off changes the page height, so stay on the same paragraph.
+  const [eTitle, setETitle] = React.useState('');   // chapter title while editing
   const toggleEditing = () => {
     const at = posRef.current;
+    if (!editing) setETitle(book.chapters[ch] || '');
+    else {
+      // Done: keep a changed chapter title.
+      const t = eTitle.trim();
+      if (t && t !== book.chapters[ch]) onPatch({ chapters: book.chapters.map((c, i) => i === ch ? t : c) });
+    }
     setEditing(v => !v);
     if (!at) return;
     [0, 80, 250].forEach(ms => setTimeout(() => {
@@ -5219,8 +5319,10 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
   };
   const tinyLink = { background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: C.muted, fontSize: 11, textDecoration: 'underline' };
   const blockExtra = (i, blk) => {
-    const own = enText(i);   // the book's own translation for this paragraph, if any
+    const own = enText(i);   // the book's own translation for this paragraph (one or more paragraphs), if any
+    const removed = editing && own == null && gMap && en && rangeOf(i)[1] === 0;
     const open = (editing && own != null) || tlOpen[i];   // Edit mode shows every book translation
+    const fix = (label, op) => React.createElement('button', { key: op, onClick: () => fixPara(i, op), style: tinyLink }, label);
     return {
       // A dark arrow alone = the book's own translation. "MTL" beside a grey arrow =
       // machine translation, so the source is known before tapping.
@@ -5230,12 +5332,13 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
         own == null && React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, lineHeight: 1 } }, 'MTL'),
         React.createElement('span', { style: { fontSize: 16, lineHeight: 1, display: 'inline-block', width: 14, textAlign: 'center',
           transform: tlOpen[i] ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '›')),
-      below: open && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 44px 6px 0' } },
+      below: (open || removed) && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 44px 6px 0' } },
         own != null
-          ? React.createElement(React.Fragment, null, own,
-              editing && React.createElement('div', { style: { fontSize: 11, marginTop: 4, display: 'flex', gap: 12, alignItems: 'center' } },
-                React.createElement('button', { onClick: () => nudge(i, -1), style: tinyLink }, 'Use previous'),
-                React.createElement('button', { onClick: () => nudge(i, 1), style: tinyLink }, 'Use next')))
+          ? React.createElement(React.Fragment, null,
+              own.map((t, k) => React.createElement('div', { key: k, style: { marginTop: k ? 6 : 0 } }, t)),
+              editing && React.createElement('div', { style: { fontSize: 11, marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: '2px 12px', alignItems: 'center' } },
+                fix('Use previous and shift', 'prev'), fix('Use next and shift', 'next'), fix('Add previous', 'addPrev'), fix('Add next', 'addNext'), fix('Remove', 'remove')))
+          : (removed && !tlOpen[i]) ? React.createElement('div', { style: { fontSize: 11 } }, 'Translation removed here. ', fix('Restore', 'restore'))
           : tl[i] ? tl[i]
           : tlState[i] === 'quota' ? 'The monthly translation limit has been reached.'
           : tlState[i] === 'failed' ? 'Could not translate this paragraph. Tap the arrow twice to try again.'
@@ -5277,54 +5380,25 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
   }, [paras, ch]);
   const text = React.useMemo(() => (paras || []).map(p => (book.lang === 'zh' ? 'zh>' : '') + p).join('\n\n'), [paras, book.lang]);
   const blocks = React.useMemo(() => toParas(text), [text]);
-  // Everything for lining the translation up with this chapter. It is shown only
-  // in Edit mode; while reading, the word "Edit" turns red if the counts differ.
-  const trInfo = (book.tr && paras) ? (() => {
-      const off = !!(book.trOff && book.trOff[ch]);
-      const setMap = (field, fn) => { const m = { ...(book[field] || {}) }; fn(m); onPatch({ [field]: m }); };
-      const moveCh = (d) => setMap('trCh', m => { m[ch] = (m[ch] || 0) + d; if (!m[ch]) delete m[ch]; });
-      const setOff = (v) => setMap('trOff', m => { if (v) m[ch] = true; else delete m[ch]; });
-      const resetAdj = () => setMap('trAdj', m => { delete m[ch]; });
-      const setJoin = (n) => setMap('trJoin', m => { if (n > 0) m[ch] = n; else delete m[ch]; });
-      const setCont = (c, v) => setMap('trCont', m => { if (v) m[c] = true; else delete m[c]; });
-      const total = bookShiftAt(adj, 1e9);
-      const nextCont = !!(book.trCont && book.trCont[ch + 1]);   // the next chapter carries on in this English chapter
-      const used = (contStart || 0) + paras.length + total;       // English paragraphs this chapter reaches
-      // After your corrections, do the two sides have the same number of paragraphs?
-      const differ = !off && en && contStart != null && !nextCont && used !== en.length;
-      const near = (a, b2) => Math.abs(a - b2) <= Math.max(2, Math.round(b2 * 0.05));
-      const lastEn = enCh + join;
-      const nextEnLen = book.tr.counts[lastEn + 1];
-      // Suggestions, only when the counts point clearly one way.
-      const suggestJoin = differ && nextEnLen != null && used > en.length && near(en.length + nextEnLen, used);
-      const suggestCont = differ && !join && nextLen != null && used < en.length && near(used + nextLen, en.length);
-      const step = (label, d, title) => React.createElement('button', { onClick: () => moveCh(d), title,
-        style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '4px 9px', fontSize: 12, cursor: 'pointer', flexShrink: 0 } }, label);
-      const link = (label, onClick) => React.createElement('button', { key: label, onClick, style: tinyLink }, label);
-      const title = enCh < 0 ? 'No matching chapter'
-        : `${book.tr.titles[enCh]}${join ? ` + ${join} more` : ''}${cont ? ' (continued)' : ''}`;
-      const el = React.createElement('div', { style: { background: C.paperDark, borderRadius: 10, padding: '12px 14px', fontSize: 12, color: C.muted, display: 'flex', flexDirection: 'column', gap: 8 } },
-        React.createElement('div', { style: { fontSize: 10, fontWeight: 600, letterSpacing: 1, textTransform: 'uppercase' } }, 'Translation chapter used here'),
-        off
-          ? React.createElement('div', null, 'Machine translation for this chapter. ', link('Use the uploaded translation', () => setOff(false)))
-          : React.createElement(React.Fragment, null,
-              React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-                step('Previous', -1, 'Use the previous chapter of the translation'),
-                React.createElement('div', { style: { flex: 1, minWidth: 0, color: C.ink, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
-                step('Next', 1, 'Use the next chapter of the translation')),
-              React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '4px 12px' } },
-                (enCh >= 0 && lastEn < book.tr.titles.length - 1) && link('Join next chapter', () => setJoin(join + 1)),
-                join > 0 && link('Split', () => setJoin(join - 1)),
-                cont ? link('Start a new translation chapter', () => setCont(ch, false))
-                     : (ch > 0 && !join) && link('Continue previous', () => setCont(ch, true)),
-                link('Use MTL instead', () => setOff(true)))),
-        suggestJoin && React.createElement('div', null, `This chapter looks like it continues in "${book.tr.titles[lastEn + 1]}". `, link('Join them', () => setJoin(join + 1))),
-        suggestCont && React.createElement('div', null, 'This translation chapter looks like it also covers the next chapter. ', link('Continue it there', () => setCont(ch + 1, true))),
-        (differ && !suggestJoin && !suggestCont) && React.createElement('div', { style: { color: C.wrong } },
-          `Paragraph counts differ (${used} here, ${en.length} in the translation).`),
-        (adj && Object.keys(adj).length > 0) && React.createElement('div', null, 'Paragraph shifts applied. ', link('Reset', resetAdj))
-      );
-      return { differ: !!differ, el };
+  // Edit mode's panel: how this chapter is matched, and whether the two sides come
+  // out even. While reading, the word "Edit" turns red when they do not.
+  const trInfo = (group && paras) ? (() => {
+    const link = (label, onClick) => React.createElement('button', { key: label, onClick, style: tinyLink }, label);
+    if (!group.e.length) return { differ: false, el: React.createElement('div', { style: { background: C.paperDark, borderRadius: 10, padding: '12px 14px', fontSize: 12, color: C.muted } },
+      'No translation chapter is matched here, so this chapter uses MTL.') };
+    const last = (gMap && gMap.length) ? gMap[gMap.length - 1] : null;
+    const reach = gMap ? (last ? last[0] + last[1] : 0) : gTotal;   // translation paragraphs the matching gets to
+    const differ = !!(en && gCounts && reach !== en.length);
+    const names = group.e.map(j => book.tr.titles[j]);
+    const el = React.createElement('div', { style: { background: C.paperDark, borderRadius: 10, padding: '12px 14px', fontSize: 12, color: C.muted, display: 'flex', flexDirection: 'column', gap: 6 } },
+      React.createElement('div', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
+        'Matched with: ', React.createElement('span', { style: { color: C.ink, fontWeight: 600 } }, names[0] + (names.length > 1 ? ` + ${names.length - 1} more` : ''))),
+      (en && gCounts) && React.createElement('div', { style: { color: differ ? C.wrong : C.muted } },
+        gMap ? (differ ? `The matching ends at paragraph ${reach} of ${en.length} in the translation.` : 'Paragraphs matched.')
+             : `${gTotal} paragraphs here, ${en.length} in the translation.`),
+      autoNote && React.createElement('div', null, autoNote),
+      gMap && React.createElement('div', null, 'Paragraph matching changed. ', link('Reset', () => saveMap(null))));
+    return { differ, el };
   })() : null;
   const navBtn = (label, to) => React.createElement('button', { onClick: () => to != null && onGo(to), disabled: to == null,
     style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '8px 14px', fontSize: 13,
@@ -5334,13 +5408,30 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
     React.createElement('div', { style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
     navBtn('Next', ch < book.chapters.length - 1 ? ch + 1 : null));
   return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
-    React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
-      React.createElement('button', { onClick: onBack,
-        style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back'),
-      trInfo && React.createElement('button', { onClick: toggleEditing,
-        style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0,
-          color: (!editing && trInfo.differ) ? C.wrong : C.muted } }, editing ? 'Done' : 'Edit')),
-    React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink } }, book.chapters[ch]),
+    // Same header as a saved text: Back on the left; in Edit mode a bordered Done
+    // button in the middle, like Update / Cancel there.
+    editing
+      ? React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          React.createElement('div', { style: { flex: 1, minWidth: 0, display: 'flex' } },
+            React.createElement('button', { onClick: onBack,
+              style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back')),
+          React.createElement('div', { style: { display: 'flex', gap: 6, flexShrink: 0 } },
+            ['Done', (group && group.e.length) ? 'Auto-match' : null, book.tr ? 'Organise' : null].filter(Boolean).map(label =>
+              React.createElement('button', { key: label,
+                onClick: label === 'Done' ? toggleEditing : label === 'Auto-match' ? autoMatch : () => { toggleEditing(); onOrganise(); },
+                style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.ink } }, label))),
+          React.createElement('div', { style: { flex: 1 } }))
+      : React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
+          React.createElement('button', { onClick: onBack,
+            style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back'),
+          paras && React.createElement('button', { onClick: toggleEditing,
+            style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0,
+              color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit')),
+    editing
+      ? React.createElement('input', { value: eTitle, onChange: e => setETitle(e.target.value), autoComplete: 'off', spellCheck: false,
+          style: { width: '100%', fontSize: 15, fontWeight: 600, color: C.ink, background: C.card, border: `1px solid ${C.line}`,
+            borderRadius: 6, padding: '6px 8px', outline: 'none', boxSizing: 'border-box' } })
+      : React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink } }, book.chapters[ch]),
     (editing && trInfo) && trInfo.el,
     paras === undefined
       ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13 } }, 'Loading…')
@@ -5350,6 +5441,148 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, readerProps }) {
       : React.createElement('div', { ref: boxRef, style: { display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 64 } },
           React.createElement(ProcessedText, { ...readerProps, paras: blocks, showContents: true, gap: 14, blockExtra }),
           nav)
+  );
+}
+
+// "Organise chapters": match the book's chapters with the translation's by hand.
+// Each box is one match. Drag a chapter (by its handle) into another box to move
+// it there, or onto the line just before / after its own box to give it its own.
+// Chapters stay in reading order, so the ones between come along.
+function BookOrganise({ book, busy, onBack, onGroups, onAuto, onRemoveTl }) {
+  const groups = bookGroups(book);
+  const [drag, setDrag] = React.useState(null);   // { side, idx, x, y, target }
+  const dragRef = React.useRef(null);
+  const used = new Set(); groups.forEach(g => g.e.forEach(j => used.add(j)));
+  const unused = book.tr.titles.map((t, j) => j).filter(j => !used.has(j));
+  const sCount = (i) => book.counts ? book.counts[i] : null;
+  const eCount = (j) => book.tr.counts ? book.tr.counts[j] : null;
+
+  const drop = (side, idx, target) => {
+    if (!target) return;
+    const gs = groups.map(g => ({ s: g.s.slice(), e: g.e.slice() }));
+    const kind = target[0], t = target[1];
+    const num = (a, b) => a - b;
+    if (side === 'e') {
+      if (kind === 'gap') return;
+      gs.forEach(g => { g.e = g.e.filter(j => j !== idx); });
+      if (kind === 'g') { gs[t].e.push(idx); gs[t].e.sort(num); }
+    } else {
+      const g0 = gs.findIndex(g => g.s.includes(idx));
+      if (g0 < 0 || kind === 'unused') return;
+      const pos = gs[g0].s.indexOf(idx);
+      if (kind === 'gap') {
+        // only the lines next to its own box: split the box at this chapter
+        if (t === g0 + 1 && pos > 0) gs.splice(g0 + 1, 0, { s: gs[g0].s.splice(pos), e: [] });
+        else if (t === g0 && pos < gs[g0].s.length - 1) gs.splice(g0, 0, { s: gs[g0].s.splice(0, pos + 1), e: [] });
+        else return;
+      } else {
+        if (t === g0) return;
+        if (t > g0) {
+          const moved = gs[g0].s.splice(pos);
+          for (let k = g0 + 1; k < t; k++) { moved.push(...gs[k].s); gs[t].e.push(...gs[k].e); gs[k].s = []; gs[k].e = []; }
+          if (!gs[g0].s.length) { gs[t].e.push(...gs[g0].e); gs[g0].e = []; }
+          gs[t].s = moved.concat(gs[t].s);
+        } else {
+          const moved = gs[g0].s.splice(0, pos + 1);
+          for (let k = t + 1; k < g0; k++) { moved.unshift(...gs[k].s); gs[t].e.push(...gs[k].e); gs[k].s = []; gs[k].e = []; }
+          if (!gs[g0].s.length) { gs[t].e.push(...gs[g0].e); gs[g0].e = []; }
+          gs[t].s = gs[t].s.concat(moved);
+        }
+        gs[t].s.sort(num); gs[t].e.sort(num);
+      }
+    }
+    onGroups(gs.filter(g => g.s.length));
+  };
+
+  // Pointer dragging (mouse and touch), with the page scrolling near the edges.
+  const startDrag = (e, side, idx) => {
+    e.preventDefault();
+    const d = { side, idx, x: e.clientX, y: e.clientY, target: null };
+    dragRef.current = d; setDrag(d);
+    const findTarget = (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      const box = el && el.closest && el.closest('[data-drop]');
+      if (!box) return null;
+      const v = box.getAttribute('data-drop').split(':');
+      return [v[0], parseInt(v[1], 10)];
+    };
+    let raf = null;
+    const tick = () => {
+      const cur = dragRef.current; if (!cur) return;
+      if (cur.y < 90) window.scrollBy(0, -10); else if (cur.y > window.innerHeight - 90) window.scrollBy(0, 10);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    const move = (ev) => {
+      const nd = { ...dragRef.current, x: ev.clientX, y: ev.clientY, target: findTarget(ev.clientX, ev.clientY) };
+      dragRef.current = nd; setDrag(nd);
+    };
+    const up = (ev) => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      cancelAnimationFrame(raf);
+      const cur = dragRef.current; dragRef.current = null; setDrag(null);
+      if (cur && ev.type === 'pointerup') drop(cur.side, cur.idx, findTarget(ev.clientX, ev.clientY));
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  };
+  const isTarget = (kind, t) => drag && drag.target && drag.target[0] === kind && drag.target[1] === t;
+  const chip = (side, idx, title, count) => {
+    const lifted = drag && drag.side === side && drag.idx === idx;
+    return React.createElement('div', { key: side + idx,
+      style: { background: C.paper, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 8px 6px 2px', fontSize: 12.5, color: C.ink,
+        display: 'flex', alignItems: 'center', gap: 4, opacity: lifted ? 0.35 : 1 } },
+      React.createElement('span', { onPointerDown: (e) => startDrag(e, side, idx), title: 'Drag',
+        style: { cursor: 'grab', touchAction: 'none', color: C.muted, fontSize: 14, padding: '2px 6px', lineHeight: 1, userSelect: 'none', WebkitUserSelect: 'none', letterSpacing: -2 } }, '⋮⋮'),
+      React.createElement('span', { style: { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
+      count != null && React.createElement('span', { style: { fontSize: 10, color: C.muted, flexShrink: 0 } }, count));
+  };
+  const gap = (k) => React.createElement('div', { key: 'gap' + k, 'data-drop': 'gap:' + k,
+    style: { height: drag ? 14 : 8, borderRadius: 4, background: isTarget('gap', k) ? C.gold : 'transparent', opacity: 0.5 } });
+  const topBtn = (label, onClick, extra) => React.createElement('button', { onClick: () => !busy && onClick(),
+    style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.ink, ...(extra || {}) } }, label);
+  const colHead = { flex: 1, minWidth: 0, fontSize: 10, fontWeight: 600, letterSpacing: 1, textTransform: 'uppercase', color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
+  const dragTitle = drag && (drag.side === 's' ? book.chapters[drag.idx] : book.tr.titles[drag.idx]);
+
+  return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 64 } },
+    React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+      React.createElement('div', { style: { flex: '1 0 auto', display: 'flex' } },
+        React.createElement('button', { onClick: onBack,
+          style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, whiteSpace: 'nowrap' } }, '← Back')),
+      React.createElement('div', { style: { display: 'flex', gap: 6, flexShrink: 0 } },
+        topBtn('Done', onBack), topBtn('Auto-match', onAuto), topBtn('Remove TL', onRemoveTl, { color: C.wrong, borderColor: C.wrong })),
+      React.createElement('div', { style: { flex: '1 1 0', minWidth: 0 } })),
+    React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink } }, 'Organise chapters'),
+    busy && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } }, busy),
+    React.createElement('div', { style: { display: 'flex', gap: 8, padding: '0 9px' } },
+      React.createElement('div', { style: colHead }, book.title),
+      React.createElement('div', { style: colHead }, 'Translation')),
+    React.createElement('div', null,
+      groups.map((g, gi) => {
+        const S = g.s.every(i => sCount(i) != null) ? g.s.reduce((a, i) => a + sCount(i), 0) : null;
+        const E = g.e.every(j => eCount(j) != null) ? g.e.reduce((a, j) => a + eCount(j), 0) : null;
+        return React.createElement(React.Fragment, { key: 'g' + g.s[0] },
+          gap(gi),
+          React.createElement('div', { 'data-drop': 'g:' + gi,
+            style: { background: C.card, border: `1px solid ${isTarget('g', gi) ? C.gold : C.line}`, boxShadow: isTarget('g', gi) ? `0 0 0 1px ${C.gold}` : 'none',
+              borderRadius: 10, padding: 8, display: 'flex', gap: 8 } },
+            React.createElement('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 } },
+              g.s.map(i => chip('s', i, book.chapters[i], sCount(i)))),
+            React.createElement('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 } },
+              g.e.length ? g.e.map(j => chip('e', j, book.tr.titles[j], eCount(j)))
+                : React.createElement('div', { style: { border: `1px dashed ${C.line}`, borderRadius: 6, padding: '6px 8px', fontSize: 11.5, color: C.muted, textAlign: 'center' } }, 'No translation (uses MTL)'))),
+          (g.e.length > 0 && S != null && E != null && (g.s.length > 1 || g.e.length > 1 || S !== E)) && React.createElement('div', {
+            style: { fontSize: 11, color: S !== E ? C.wrong : C.muted, padding: '3px 4px 0' } }, `${S} paragraphs ↔ ${E}`));
+      }),
+      gap(groups.length)),
+    React.createElement('div', { 'data-drop': 'unused:0',
+      style: { background: C.paperDark, borderRadius: 10, padding: 10, border: `1px solid ${isTarget('unused', 0) ? C.gold : 'transparent'}` } },
+      React.createElement('div', { style: { ...colHead, marginBottom: 6 } }, 'Not used from the translation'),
+      React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+        unused.length ? unused.map(j => chip('e', j, book.tr.titles[j], eCount(j)))
+          : React.createElement('div', { style: { fontSize: 11.5, color: C.muted } }, 'Every translation chapter is used.'))),
+    drag && React.createElement('div', { style: { position: 'fixed', left: drag.x - 20, top: drag.y - 18, zIndex: 400, pointerEvents: 'none',
+      background: C.card, border: `1px solid ${C.gold}`, borderRadius: 6, padding: '6px 10px', fontSize: 12.5, color: C.ink, maxWidth: 200,
+      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', boxShadow: '0 6px 16px rgba(0,0,0,0.2)' } }, dragTitle)
   );
 }
 
@@ -5403,6 +5636,7 @@ function BooksMode({ switchEl, readerProps }) {
       const ok = await storeBook(id, b.chapters.map(c => c.paras), b.cover, 'Saving chapter');
       if (b.cover) setCovers(prev => ({ ...prev, [bookCoverKey(id)]: b.cover }));
       saveBooks([{ id, title: b.title, author: b.author, lang: b.lang, chapters: b.chapters.map(c => c.title),
+        counts: b.chapters.map(c => c.paras.length), lens: b.chapters.map(c => c.paras.join('').length),
         hasCover: !!b.cover, ts: Date.now(), last: null, unsynced: !ok }, ...booksRef.current]);
       setNav({ view: 'book', bookId: id, ch: 0 });
     } catch (e) {
@@ -5435,30 +5669,53 @@ function BooksMode({ switchEl, readerProps }) {
     saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, ...patch } : b));
     setBookEdit(null);
   };
+  const patchBook = (id, patch) => saveBooks(booksRef.current.map(b => b.id === id ? { ...b, ...patch } : b));
+  // Paragraph and character counts per chapter, for both editions (older books
+  // did not record them). Returns the book with them filled in.
+  const withStats = async (book) => {
+    const patch = {};
+    const measure = async (n, keyFn) => {
+      const counts = [], lens = [];
+      for (let i = 0; i < n; i++) { const c = await bookGet(keyFn(book.id, i)); const a = Array.isArray(c) ? c : []; counts.push(a.length); lens.push(a.join('').length); }
+      return { counts, lens };
+    };
+    if (!book.counts || !book.lens) Object.assign(patch, await measure(book.chapters.length, bookChapterKey));
+    if (book.tr && (!book.tr.counts || !book.tr.lens)) patch.tr = { ...book.tr, ...(await measure(book.tr.titles.length, bookEnKey)) };
+    if (Object.keys(patch).length) patchBook(book.id, patch);
+    return { ...book, ...patch };
+  };
+  // First guess at which chapters go together (see bookAutoGroups).
+  const autoGroups = async (book0) => {
+    setBusy('Matching chapters…');
+    const book = await withStats(book0);
+    const g = bookAutoGroups(book.chapters, book.lens, book.tr.titles, book.tr.lens);
+    if (g) patchBook(book.id, { trGroups: g });
+    setBusy('');
+  };
   const addTranslation = async (book, file) => {
     if (!file) return;
-    setError(''); setBusy('Opening translation\u2026');
+    setError(''); setBusy('Opening translation…');
     try {
       const t = await parseEpub(file);
       if (!t.chapters.length) throw new Error('No readable text was found in this file.');
-      const srcCounts = [];
-      for (let i = 0; i < book.chapters.length; i++) { const c = await bookGet(bookChapterKey(book.id, i)); srcCounts.push(Array.isArray(c) ? c.length : 0); }
-      const enCounts = t.chapters.map(c => c.paras.length);
       const ok = await storeBook(book.id, t.chapters.map(c => c.paras), null, 'Saving translation', bookEnKey);
-      saveBooks(booksRef.current.map(b => b.id === book.id
-        ? { ...b, tr: { titles: t.chapters.map(c => c.title), counts: enCounts, base: bookAlignBase(book.chapters, t.chapters.map(c => c.title), srcCounts, enCounts) }, trCh: {}, trAdj: {}, trOff: {}, trJoin: {}, trCont: {}, unsynced: b.unsynced || !ok }
-        : b));
+      const tr = { titles: t.chapters.map(c => c.title), counts: t.chapters.map(c => c.paras.length), lens: t.chapters.map(c => c.paras.join('').length) };
+      patchBook(book.id, { tr, trGroups: null, unsynced: book.unsynced || !ok });
+      await autoGroups({ ...book, tr });
     } catch (e) {
       setError((e && e.message) || 'Could not open this file.');
     }
     setBusy('');
   };
-  const removeTranslation = (book) => {
+  const removeTranslation = (book, then) => {
     askConfirm('Remove the uploaded translation from this book?', { confirmLabel: 'Remove', danger: true }).then(ok => {
       if (!ok) return;
-      saveBooks(booksRef.current.map(b => { if (b.id !== book.id) return b; const n = { ...b }; delete n.tr; delete n.trCh; delete n.trAdj; delete n.trOff; delete n.trJoin; delete n.trCont; return n; }));
+      saveBooks(booksRef.current.map(b => { if (b.id !== book.id) return b; const n = { ...b };
+        ['tr', 'trGroups', 'trCh', 'trAdj', 'trOff', 'trJoin', 'trCont'].forEach(k => { delete n[k]; }); return n; }));
+      if (then) then();
     });
   };
+  const openOrganise = (book, from) => { setBookEdit(null); setNav({ view: 'organise', bookId: book.id, ch: nav.ch, from }); window.scrollTo(0, 0); withStats(book); };
   const retrySync = async (book) => {
     setBusy('Uploading…');
     const chapters = [];
@@ -5500,7 +5757,16 @@ function BooksMode({ switchEl, readerProps }) {
       onBack: () => { setNav({ view: 'book', bookId: book.id, ch: nav.ch }); window.scrollTo(0, 0); },
       onGo: (to) => openChapter(book, to),
       onPos: (ch, para) => setPos(book.id, ch, para),
-      onPatch: (patch) => saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, ...patch } : b)) });
+      onPatch: (patch) => patchBook(book.id, patch),
+      onOrganise: () => openOrganise(book, 'chapter') });
+  }
+
+  if (nav.view === 'organise' && book && book.tr) {
+    const back = () => { setNav({ view: nav.from === 'chapter' ? 'chapter' : 'book', bookId: book.id, ch: nav.ch }); window.scrollTo(0, 0); };
+    return React.createElement(BookOrganise, { book, busy, onBack: back,
+      onGroups: (g) => patchBook(book.id, { trGroups: g }),
+      onAuto: () => autoGroups(book),
+      onRemoveTl: () => removeTranslation(book, () => setNav({ view: 'book', bookId: book.id, ch: 0 })) });
   }
 
   if (nav.view === 'book' && book) {
@@ -5550,30 +5816,33 @@ function BooksMode({ switchEl, readerProps }) {
             React.createElement('button', { onClick: () => !busy && setBookEdit(null), style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')),
           React.createElement(FormField, { label: 'Title *', value: bookEdit.title, setter: (v) => setBookEdit(prev => ({ ...prev, title: v })), placeholder: 'Title', clearError: () => setError('') }),
           React.createElement(FormField, { label: 'Author', value: bookEdit.author, setter: (v) => setBookEdit(prev => ({ ...prev, author: v })), placeholder: 'Author', clearError: () => setError('') }),
-          React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 6 } }, 'Cover'),
-          React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 14, marginBottom: 14 } },
-            React.createElement(BookCover, { src: bookEdit.cover || covers[bookCoverKeyOf(book)], title: bookEdit.title, width: 60 }),
-            React.createElement('input', { ref: coverFileRef, type: 'file', accept: 'image/*', style: { display: 'none' },
-              onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; pickCover(f); } }),
-            React.createElement('button', { onClick: () => coverFileRef.current && coverFileRef.current.click(),
-              style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer' } }, 'Change image')),
-          React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 6 } }, 'English translation'),
+          React.createElement('input', { ref: coverFileRef, type: 'file', accept: 'image/*', style: { display: 'none' },
+            onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; pickCover(f); } }),
           React.createElement('input', { ref: trFileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
             onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addTranslation(book, f); } }),
-          React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14, fontSize: 13, color: C.muted } },
-            book.tr
-              ? React.createElement(React.Fragment, null, React.createElement('span', null, `Added (${book.tr.titles.length} chapters)`),
-                  React.createElement('button', { onClick: () => !busy && removeTranslation(book),
-                    style: { background: C.card, color: C.wrong, border: `1px solid ${C.wrong}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer' } }, 'Remove'))
-              : React.createElement('button', { onClick: () => !busy && trFileRef.current && trFileRef.current.click(),
-                  style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer' } }, 'Add EPUB')),
-          note && React.createElement('div', { style: { marginBottom: 12 } }, note),
-          React.createElement('div', { style: { display: 'flex', gap: 10 } },
-            React.createElement('button', { onClick: () => !busy && setBookEdit(null), style: btn(C.line, C.ink) }, 'Cancel'),
-            React.createElement('button', { onClick: () => !busy && saveBookEdit(book), disabled: !bookEdit.title.trim(),
-              style: btn(bookEdit.title.trim() ? C.accent : C.line, 'white') }, 'Save changes')),
-          React.createElement('div', { onClick: () => !busy && removeBook(book),
-            style: { textAlign: 'center', fontSize: 13, color: C.wrong, cursor: 'pointer', marginTop: 16 } }, 'Delete book')
+          React.createElement('div', { style: { display: 'flex', gap: 16, alignItems: 'flex-start' } },
+            React.createElement('div', null,
+              React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 6 } }, 'Cover'),
+              React.createElement(BookCover, { src: bookEdit.cover || covers[bookCoverKeyOf(book)], title: bookEdit.title, width: 60 })),
+            React.createElement('div', { style: { flex: 1, minWidth: 0 } },
+              React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 6 } }, 'English translation'),
+              book.tr
+                ? React.createElement('div', { style: { fontSize: 13, color: C.muted } }, `Added (${book.tr.titles.length} chapters)`)
+                : React.createElement('button', { onClick: () => !busy && trFileRef.current && trFileRef.current.click(),
+                    style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer' } }, 'Add EPUB'))),
+          note && React.createElement('div', { style: { marginTop: 12 } }, note),
+          // Same row of buttons as a word's sheet.
+          (() => {
+            const canSave = !!bookEdit.title.trim(), canOrg = !!book.tr;
+            const b4 = (label, color, onClick, off) => React.createElement('button', { key: label, onClick: () => !busy && !off && onClick(), disabled: !!off,
+              style: { padding: '9px 4px', borderRadius: 8, border: `1px solid ${off ? C.line : color}`, background: 'transparent',
+                color: off ? C.line : color, cursor: off ? 'default' : 'pointer', fontSize: 11, fontWeight: 600, lineHeight: 1.2, whiteSpace: 'nowrap' } }, label);
+            return React.createElement('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr 1.35fr 1fr', gap: 6, marginTop: 16 } },
+              b4('Save', C.correct, () => saveBookEdit(book), !canSave),
+              b4('Organise', C.gold, () => openOrganise(book, 'book'), !canOrg),
+              b4('Change image', C.accent, () => coverFileRef.current && coverFileRef.current.click()),
+              b4('Delete', C.wrong, () => removeBook(book)));
+          })()
         )
       )
     );
