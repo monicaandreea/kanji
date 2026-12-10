@@ -4926,10 +4926,54 @@ function bookAutoGroups(sTitles, sLens, eTitles, eLens) {
   }
   return groups.length ? groups : null;
 }
+// One correction to a group's paragraph matching. m[k] = [first, count]: the
+// translation paragraphs shown under paragraph k of the book. Every translation
+// paragraph belongs to at most one paragraph, and they stay in order.
+//   prev    : k starts one translation paragraph earlier, and everything after k
+//             moves with it; the paragraph before gives that one up
+//   next    : k starts one later, and everything after moves with it; the one
+//             skipped belongs to nobody (a translator's note, say)
+//   addPrev : k also takes the translation paragraph just before its own; the
+//             paragraph before gives it up. Nothing else moves.
+//   addNext : k also takes the translation paragraph just after its own; if that
+//             was the next paragraph's, everything after moves along by one
+//   remove  : k gets nothing; what it had goes to the paragraphs after it
+//   restore : undo a remove
+// Returns the new matching, or null when the move is not possible.
+function bookFixMap(m0, k, op, enLen) {
+  const m = m0.map(r => [r[0], r[1]]);
+  if (!m[k]) return null;
+  const shift = (from, d) => { for (let a = from; a < m.length; a++) m[a][0] += d; };
+  const end = (a) => m[a][0] + m[a][1];
+  // the paragraphs before k give up whatever k now starts on
+  const trimBefore = () => { for (let a = k - 1; a >= 0; a--) { if (m[a][1] > 0 && end(a) > m[k][0]) m[a][1] = Math.max(0, m[k][0] - m[a][0]); } };
+  const has = m[k][1] > 0;
+  if (op === 'prev') { if (!has || m[k][0] <= 0) return null; shift(k, -1); trimBefore(); }
+  else if (op === 'next') { if (!has || m[k][0] + 1 >= enLen) return null; shift(k, 1); }
+  else if (op === 'addPrev') { if (!has || m[k][0] <= 0) return null; m[k][0] -= 1; m[k][1] += 1; trimBefore(); }
+  else if (op === 'addNext') { if (!has || end(k) >= enLen) return null; m[k][1] += 1; }
+  else if (op === 'remove') { if (!has) return null; const n = m[k][1]; m[k][1] = 0; shift(k + 1, -n); }
+  else if (op === 'restore') { if (has) return null; m[k][1] = 1; }
+  else return null;
+  // Tidy up: a paragraph with nothing sits at the next free translation paragraph,
+  // and no paragraph starts before the one in front of it has finished. One that
+  // has had its first translation paragraph(s) taken gives them up if it has more
+  // left; if that was all it had, it and everything after move along instead.
+  let pos = 0;
+  for (let a = 0; a < m.length; a++) {
+    if (m[a][1] <= 0) { m[a][1] = 0; m[a][0] = pos; continue; }
+    const over = pos - m[a][0];
+    if (over > 0) { if (m[a][1] > over) m[a][1] -= over; m[a][0] = pos; }
+    pos = end(a);
+  }
+  if (op === 'restore' && m[k][0] >= enLen) return null;
+  return m;
+}
 // Line up the paragraphs of one group by length. Returns, for every paragraph of
 // the book, [first translation paragraph, how many]: usually one, sometimes two or
-// three (the translator split it), sometimes the same one as its neighbour (the
-// translator merged two), or none. null when the group is too long to work out.
+// three (the translator split it), sometimes none because its neighbour's covers it (the
+// translator merged two; the first one keeps it), or none. null when the group is
+// too long to work out.
 function bookAlignParas(src, en) {
   const n = src.length, m = en.length;
   if (!n || !m || n * m > 6000000) return null;
@@ -4961,7 +5005,7 @@ function bookAlignParas(src, en) {
     const k = step[i * W + j] - 1;
     if (k < 0) return null;
     const a = MOVES[k][0], b = MOVES[k][1];
-    for (let x = 1; x <= a; x++) out[i - x] = [j - b, b];
+    for (let x = 1; x <= a; x++) out[i - x] = (x === a) ? [j - b, b] : [j, 0];   // shared: the first paragraph keeps it
     i -= a; j -= b;
   }
   return out;
@@ -5191,7 +5235,7 @@ function BookCover({ src, title, width, tags }) {
   return React.createElement('div', { style: { position: 'relative', width: width || '100%' } },
     inner,
     React.createElement('div', { style: { position: 'absolute', left: 5, bottom: 5, right: 5, display: 'flex', gap: 3, flexWrap: 'wrap' } },
-      tags.map(t => React.createElement('span', { key: t, style: { background: 'rgba(46,26,62,0.82)', color: '#fff', fontSize: 8.5, fontWeight: 600,
+      tags.map(t => React.createElement('span', { key: t, style: { background: C.accent, color: bestText(C.accent), opacity: 0.92, fontSize: 8.5, fontWeight: 600,
         letterSpacing: 0.6, padding: '2px 5px', borderRadius: 4, lineHeight: 1.3 } }, t))));
 }
 
@@ -5235,6 +5279,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     bookGet(gKey).then(v => { if (alive && Array.isArray(v) && v.length) setGMap(v); });
     return () => { alive = false; };
   }, [book.id, gKey]);
+  React.useEffect(() => { undoRef.current = []; setLastFix(-1); }, [gKey]);
   const gTotal = gCounts ? gCounts.reduce((a, b) => a + b, 0) : 0;
   const gOffset = (group && gCounts) ? gCounts.slice(0, group.s.indexOf(ch)).reduce((a, b) => a + b, 0) : 0;   // paragraphs of the group before this chapter
   const rangeOf = (i) => { const k = gOffset + i; return gMap ? (gMap[k] || [k, 0]) : [k, 1]; };
@@ -5251,23 +5296,23 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     clearTimeout(gMapSave.current);
     gMapSave.current = setTimeout(() => bookPush(gKey, next || []), 1500);
   };
-  // Corrections to the matching, from paragraph i:
-  //   prev / next : use the previous / next translation paragraph, and move everything after along
-  //   addPrev / addNext : also show the neighbouring paragraph here (the translator split one in two)
-  //   remove : nothing belongs here; what was shown moves to the next paragraph
-  //   restore : undo a remove
+  // Corrections to the matching (see bookFixMap), with a history so each can be undone.
+  const undoRef = React.useRef([]);
+  const [lastFix, setLastFix] = React.useState(-1);   // paragraph (in the group) of the latest change
   const fixPara = (i, op) => {
     const k = gOffset + i;
-    const m = (gMap || Array.from({ length: gTotal }, (x, a) => [a, 1])).map(r => [r[0], r[1]]);
-    if (!m[k]) return;
-    const shift = (from, d) => { for (let a = from; a < m.length; a++) m[a][0] += d; };
-    if (op === 'prev') shift(k, -1);
-    else if (op === 'next') shift(k, 1);
-    else if (op === 'addNext') { m[k][1] += 1; shift(k + 1, 1); }
-    else if (op === 'addPrev') { m[k][0] -= 1; m[k][1] += 1; }
-    else if (op === 'remove') { const n = m[k][1]; m[k][1] = 0; shift(k + 1, -n); }
-    else if (op === 'restore') { m[k][1] = 1; shift(k + 1, 1); }
-    saveMap(m);
+    const cur = gMap || Array.from({ length: gTotal }, (x, a) => [a, 1]);
+    const next = bookFixMap(cur, k, op, en ? en.length : 0);
+    if (!next) return;
+    undoRef.current.push({ map: gMap, at: lastFix });
+    setLastFix(k);
+    saveMap(next);
+  };
+  const undoFix = () => {
+    const u = undoRef.current.pop();
+    if (!u) return;
+    setLastFix(u.at);
+    saveMap(u.map);
   };
   // Work the matching out automatically for this group (asked for with a button).
   const [autoNote, setAutoNote] = React.useState('');
@@ -5321,12 +5366,13 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const blockExtra = (i, blk) => {
     const own = enText(i);   // the book's own translation for this paragraph (one or more paragraphs), if any
     const removed = editing && own == null && gMap && en && rangeOf(i)[1] === 0;
-    const open = (editing && own != null) || tlOpen[i];   // Edit mode shows every book translation
+    const always = own != null && (editing || book.tlKeepOpen);   // Edit mode, or "keep open", shows every book translation
+    const open = always || tlOpen[i];
     const fix = (label, op) => React.createElement('button', { key: op, onClick: () => fixPara(i, op), style: tinyLink }, label);
     return {
       // A dark arrow alone = the book's own translation. "MTL" beside a grey arrow =
       // machine translation, so the source is known before tapping.
-      side: (editing && own != null) ? null : React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide translation' : 'Show translation',
+      side: always ? null : React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide translation' : 'Show translation',
         style: { flexShrink: 0, height: 24, marginTop: 10, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
           display: 'inline-flex', alignItems: 'center', gap: 3, color: tlOpen[i] ? C.accent : (own != null ? C.ink : C.muted) } },
         own == null && React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, lineHeight: 1 } }, 'MTL'),
@@ -5337,8 +5383,10 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           ? React.createElement(React.Fragment, null,
               own.map((t, k) => React.createElement('div', { key: k, style: { marginTop: k ? 6 : 0 } }, t)),
               editing && React.createElement('div', { style: { fontSize: 11, marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: '2px 12px', alignItems: 'center' } },
-                fix('Use previous and shift', 'prev'), fix('Use next and shift', 'next'), fix('Add previous', 'addPrev'), fix('Add next', 'addNext'), fix('Remove', 'remove')))
-          : (removed && !tlOpen[i]) ? React.createElement('div', { style: { fontSize: 11 } }, 'Translation removed here. ', fix('Restore', 'restore'))
+                fix('Use previous and shift', 'prev'), fix('Use next and shift', 'next'), fix('Add previous', 'addPrev'), fix('Add next', 'addNext'), fix('Remove', 'remove'),
+                (lastFix === gOffset + i && undoRef.current.length > 0) && React.createElement('button', { key: 'undo', onClick: undoFix, style: { ...tinyLink, color: C.accent, fontWeight: 600 } }, 'Undo')))
+          : (removed && !tlOpen[i]) ? React.createElement('div', { style: { fontSize: 11, display: 'flex', gap: 12 } }, React.createElement('span', null, 'No translation here.'), fix('Restore', 'restore'),
+              (lastFix === gOffset + i && undoRef.current.length > 0) && React.createElement('button', { key: 'undo', onClick: undoFix, style: { ...tinyLink, color: C.accent, fontWeight: 600 } }, 'Undo'))
           : tl[i] ? tl[i]
           : tlState[i] === 'quota' ? 'The monthly translation limit has been reached.'
           : tlState[i] === 'failed' ? 'Could not translate this paragraph. Tap the arrow twice to try again.'
@@ -5397,7 +5445,13 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
         gMap ? (differ ? `The matching ends at paragraph ${reach} of ${en.length} in the translation.` : 'Paragraphs matched.')
              : `${gTotal} paragraphs here, ${en.length} in the translation.`),
       autoNote && React.createElement('div', null, autoNote),
-      gMap && React.createElement('div', null, 'Paragraph matching changed. ', link('Reset', () => saveMap(null))));
+      React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+        React.createElement('span', null, 'Keep translations open while reading'),
+        React.createElement('button', { onClick: () => onPatch({ tlKeepOpen: !book.tlKeepOpen }),
+          style: { background: book.tlKeepOpen ? C.accent : C.card, color: book.tlKeepOpen ? bestText(C.accent) : C.muted,
+            border: `1px solid ${book.tlKeepOpen ? C.accent : C.line}`, borderRadius: 6, padding: '2px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer' } }, book.tlKeepOpen ? 'On' : 'Off')),
+      gMap && React.createElement('div', { style: { display: 'flex', gap: 12 } }, React.createElement('span', null, 'Paragraph matching changed.'),
+        undoRef.current.length > 0 && link('Undo', undoFix), link('Reset', () => { undoRef.current.push({ map: gMap, at: lastFix }); saveMap(null); })));
     return { differ, el };
   })() : null;
   const navBtn = (label, to) => React.createElement('button', { onClick: () => to != null && onGo(to), disabled: to == null,
@@ -5419,7 +5473,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
             ['Done', (group && group.e.length) ? 'Auto-match' : null, book.tr ? 'Organise' : null].filter(Boolean).map(label =>
               React.createElement('button', { key: label,
                 onClick: label === 'Done' ? toggleEditing : label === 'Auto-match' ? autoMatch : () => { toggleEditing(); onOrganise(); },
-                style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.ink } }, label))),
+                style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.muted } }, label))),
           React.createElement('div', { style: { flex: 1 } }))
       : React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement('button', { onClick: onBack,
@@ -5494,16 +5548,26 @@ function BookOrganise({ book, busy, onBack, onGroups, onAuto, onRemoveTl }) {
     onGroups(gs.filter(g => g.s.length));
   };
 
-  // Pointer dragging (mouse and touch), with the page scrolling near the edges.
-  const startDrag = (e, side, idx) => {
+  // Dragging, with the page scrolling near the edges. With a mouse the whole chip
+  // can be dragged (plain mouse events, which the browser never cancels); with a
+  // finger only the handle, so the list can still be scrolled.
+  const startDrag = (e, side, idx, mouse) => {
     e.preventDefault();
+    const EV = mouse ? ['mousemove', 'mouseup', null] : ['pointermove', 'pointerup', 'pointercancel'];
     const d = { side, idx, x: e.clientX, y: e.clientY, target: null };
     dragRef.current = d; setDrag(d);
+    // The drop target is whichever box, line or the Not used area the pointer is
+    // inside, worked out from their positions so nothing floating on top (the
+    // dragged label, the back-to-top star) can get in the way.
     const findTarget = (x, y) => {
-      const el = document.elementFromPoint(x, y);
-      const box = el && el.closest && el.closest('[data-drop]');
-      if (!box) return null;
-      const v = box.getAttribute('data-drop').split(':');
+      let best = null;
+      document.querySelectorAll('[data-drop]').forEach(el => {
+        const r = el.getBoundingClientRect();
+        if (x < r.left - 12 || x > r.right + 12 || y < r.top || y > r.bottom) return;
+        if (!best || r.height < best.h) best = { el, h: r.height };   // a line inside a gap wins over nothing; boxes do not overlap
+      });
+      if (!best) return null;
+      const v = best.el.getAttribute('data-drop').split(':');
       return [v[0], parseInt(v[1], 10)];
     };
     let raf = null;
@@ -5518,28 +5582,31 @@ function BookOrganise({ book, busy, onBack, onGroups, onAuto, onRemoveTl }) {
       dragRef.current = nd; setDrag(nd);
     };
     const up = (ev) => {
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      EV.forEach((n, k) => { if (n) window.removeEventListener(n, k === 0 ? move : up); });
       cancelAnimationFrame(raf);
       const cur = dragRef.current; dragRef.current = null; setDrag(null);
-      if (cur && ev.type === 'pointerup') drop(cur.side, cur.idx, findTarget(ev.clientX, ev.clientY));
+      if (cur && ev.type === EV[1]) drop(cur.side, cur.idx, findTarget(ev.clientX, ev.clientY));
     };
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+    EV.forEach((n, k) => { if (n) window.addEventListener(n, k === 0 ? move : up); });
   };
   const isTarget = (kind, t) => drag && drag.target && drag.target[0] === kind && drag.target[1] === t;
   const chip = (side, idx, title, count) => {
     const lifted = drag && drag.side === side && drag.idx === idx;
-    return React.createElement('div', { key: side + idx,
+    return React.createElement('div', { key: side + idx, draggable: false,
+      onMouseDown: (e) => { if (e.button === 0) startDrag(e, side, idx, true); },
+      onDragStart: (e) => e.preventDefault(),
       style: { background: C.paper, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 8px 6px 2px', fontSize: 12.5, color: C.ink,
-        display: 'flex', alignItems: 'center', gap: 4, opacity: lifted ? 0.35 : 1 } },
-      React.createElement('span', { onPointerDown: (e) => startDrag(e, side, idx), title: 'Drag',
-        style: { cursor: 'grab', touchAction: 'none', color: C.muted, fontSize: 14, padding: '2px 6px', lineHeight: 1, userSelect: 'none', WebkitUserSelect: 'none', letterSpacing: -2 } }, '⋮⋮'),
+        display: 'flex', alignItems: 'center', gap: 4, opacity: lifted ? 0.35 : 1, cursor: 'grab', userSelect: 'none', WebkitUserSelect: 'none', MozUserSelect: 'none' } },
+      React.createElement('span', { onPointerDown: (e) => { if (e.pointerType !== 'mouse') startDrag(e, side, idx, false); }, title: 'Drag',
+        onContextMenu: (e) => e.preventDefault(),
+        style: { touchAction: 'none', color: C.muted, fontSize: 14, padding: '6px 8px', margin: '-4px 0', lineHeight: 1, letterSpacing: -2 } }, '⋮⋮'),
       React.createElement('span', { style: { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
       count != null && React.createElement('span', { style: { fontSize: 10, color: C.muted, flexShrink: 0 } }, count));
   };
   const gap = (k) => React.createElement('div', { key: 'gap' + k, 'data-drop': 'gap:' + k,
-    style: { height: drag ? 14 : 8, borderRadius: 4, background: isTarget('gap', k) ? C.gold : 'transparent', opacity: 0.5 } });
+    style: { height: 12, borderRadius: 4, background: isTarget('gap', k) ? C.gold : 'transparent', opacity: 0.6 } });
   const topBtn = (label, onClick, extra) => React.createElement('button', { onClick: () => !busy && onClick(),
-    style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.ink, ...(extra || {}) } }, label);
+    style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.muted, ...(extra || {}) } }, label);
   const colHead = { flex: 1, minWidth: 0, fontSize: 10, fontWeight: 600, letterSpacing: 1, textTransform: 'uppercase', color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
   const dragTitle = drag && (drag.side === 's' ? book.chapters[drag.idx] : book.tr.titles[drag.idx]);
 
@@ -5563,7 +5630,7 @@ function BookOrganise({ book, busy, onBack, onGroups, onAuto, onRemoveTl }) {
         return React.createElement(React.Fragment, { key: 'g' + g.s[0] },
           gap(gi),
           React.createElement('div', { 'data-drop': 'g:' + gi,
-            style: { background: C.card, border: `1px solid ${isTarget('g', gi) ? C.gold : C.line}`, boxShadow: isTarget('g', gi) ? `0 0 0 1px ${C.gold}` : 'none',
+            style: { background: isTarget('g', gi) ? C.paperDark : C.card, border: `1px solid ${isTarget('g', gi) ? C.gold : C.line}`, boxShadow: isTarget('g', gi) ? `0 0 0 2px ${C.gold}` : 'none',
               borderRadius: 10, padding: 8, display: 'flex', gap: 8 } },
             React.createElement('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 } },
               g.s.map(i => chip('s', i, book.chapters[i], sCount(i)))),
@@ -5575,7 +5642,8 @@ function BookOrganise({ book, busy, onBack, onGroups, onAuto, onRemoveTl }) {
       }),
       gap(groups.length)),
     React.createElement('div', { 'data-drop': 'unused:0',
-      style: { background: C.paperDark, borderRadius: 10, padding: 10, border: `1px solid ${isTarget('unused', 0) ? C.gold : 'transparent'}` } },
+      style: { background: C.paperDark, borderRadius: 10, padding: 10, minHeight: 70, border: `1px solid ${isTarget('unused', 0) ? C.gold : 'transparent'}`,
+        boxShadow: isTarget('unused', 0) ? `0 0 0 2px ${C.gold}` : 'none' } },
       React.createElement('div', { style: { ...colHead, marginBottom: 6 } }, 'Not used from the translation'),
       React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
         unused.length ? unused.map(j => chip('e', j, book.tr.titles[j], eCount(j)))
