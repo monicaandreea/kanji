@@ -5417,23 +5417,25 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     // MTL is offered where there is no book translation, where one is already saved,
     // or everywhere when "Allow MTL" is on.
     const offerMtl = own == null || saved || !!book.allowMtl;
-    const showMtl = offerMtl && tlOpen[i];
+    // A book with no uploaded translation: "keep open" shows every saved machine translation.
+    const mtlAlways = !book.tr && !!book.tlKeepOpen && saved && !editing;
+    const showMtl = offerMtl && (tlOpen[i] || mtlAlways);
     const mv = (j, label, op) => React.createElement('button', { key: op, onClick: () => moveEn(j, op), style: tinyLink }, label);
     const undo = (j) => (lastFix === j && undoRef.current.length > 0) && React.createElement('button', { key: 'undo', onClick: undoFix, style: { ...tinyLink, color: C.accent, fontWeight: 600 } }, 'Undo');
-    const arrow = (open) => React.createElement('span', { style: { fontSize: 16, lineHeight: 1, display: 'inline-block', width: 14, textAlign: 'center',
-      transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '›');
+    const arrow = (open, glyph) => React.createElement('span', { style: { fontSize: 16, lineHeight: 1, display: 'inline-block', width: 14, textAlign: 'center',
+      transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, glyph || '›');
     const sideBtn = { height: 26, minWidth: 40, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
       display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 3 };
     return {
-      // A dark arrow = the book's own translation. "MTL" = machine translation:
+      // A dark single arrow = the book's own translation. A double arrow = machine translation:
       // coloured when one is already saved, grey when tapping will ask for it.
       // With both, they sit one above the other with room between them.
       side: React.createElement('div', { style: { flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 12, marginTop: 9 } },
         (own != null && !always) && React.createElement('button', { onClick: () => toggleOwn(i), title: ownOpen[i] ? 'Hide translation' : 'Show translation',
           style: { ...sideBtn, color: ownOpen[i] ? C.accent : C.ink } }, arrow(ownOpen[i])),
-        offerMtl && React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide machine translation' : (saved ? 'Show machine translation' : 'Machine-translate this paragraph'),
+        (offerMtl && !mtlAlways) && React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide machine translation' : (saved ? 'Show machine translation' : 'Machine-translate this paragraph'),
           style: { ...sideBtn, color: tlOpen[i] ? C.accent : (saved ? C.gold : C.muted), opacity: (tlOpen[i] || saved) ? 1 : 0.6 } },
-          React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, lineHeight: 1 } }, 'MTL'), arrow(tlOpen[i]))),
+          arrow(tlOpen[i], '»'))),
       below: (showOwn || showMtl) && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 50px 6px 0' } },
         showOwn && ((items && items.length > 0)
           // Edit mode: every translation paragraph is its own row with its own moves.
@@ -5511,14 +5513,15 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       hasTl && row('sw',
         React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Keep translations open', pill(book.tlKeepOpen ? 'On' : 'Off', !!book.tlKeepOpen, () => onPatch({ tlKeepOpen: !book.tlKeepOpen }), 'keep')),
         React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Allow MTL', pill(book.allowMtl ? 'On' : 'Off', !!book.allowMtl, () => onPatch({ allowMtl: !book.allowMtl }), 'mtl'))),
+      !book.tr && row('swm',
+        React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Keep translations open', pill(book.tlKeepOpen ? 'On' : 'Off', !!book.tlKeepOpen, () => onPatch({ tlKeepOpen: !book.tlKeepOpen }), 'keep')),
+        null),
       hasTl && row('am', React.createElement('span', null, 'Auto-match paragraphs'), pill('Apply', false, autoMatch, 'am')),
       autoNote && React.createElement('div', null, autoNote),
       row('all', React.createElement('span', null, 'Whole chapter translation (MTL)'),
         pill(running ? 'Stop' : 'Apply', running, () => { if (running) mtlStop.current = true; else translateAll(); }, 'all')),
       mtlRun && React.createElement('div', { style: { textAlign: 'center', fontSize: 11 } },
-        mtlRun.running ? `Translating ${mtlRun.done + mtlRun.failed} of ${mtlRun.total}…` : `${mtlRun.total ? `Translated ${mtlRun.done} of ${mtlRun.total}. ` : ''}${mtlRun.note || ''}`),
-      (gMap && hasTl) && row('chg', React.createElement('span', null, 'Paragraph matching changed.'),
-        undoRef.current.length > 0 ? React.createElement('button', { onClick: undoFix, style: tinyLink }, 'Undo') : null));
+        mtlRun.running ? `Translating ${mtlRun.done + mtlRun.failed} of ${mtlRun.total}…` : `${mtlRun.total ? `Translated ${mtlRun.done} of ${mtlRun.total}. ` : ''}${mtlRun.note || ''}`));
     return { differ, el, canReset: !!(gMap && hasTl) };
   })() : null;
   const navBtn = (label, to) => React.createElement('button', { onClick: () => to != null && onGo(to), disabled: to == null,
@@ -5535,11 +5538,12 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       ? React.createElement('div', { style: { display: 'flex', justifyContent: 'center', gap: 6 } },
           ['Done', (trInfo && group && group.e.length) ? 'Reset' : null, book.tr ? 'Organise' : null].filter(Boolean).map(label => {
             const off = label === 'Reset' && !(trInfo && trInfo.canReset);
+            const lit = label === 'Reset' && !off;   // something was changed and can be reset
             return React.createElement('button', { key: label, disabled: off,
               title: label === 'Reset' ? 'Undo all paragraph matching changes in this chapter' : undefined,
               onClick: label === 'Done' ? toggleEditing : label === 'Reset' ? () => { undoRef.current.push({ map: gMap, at: lastFix }); saveMap(null); } : () => { toggleEditing(); onOrganise(); },
-              style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12,
-                cursor: off ? 'default' : 'pointer', color: off ? C.line : C.muted } }, label);
+              style: { background: C.card, border: `1px solid ${lit ? C.gold : C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12,
+                fontWeight: lit ? 600 : 400, cursor: off ? 'default' : 'pointer', color: off ? C.line : lit ? C.gold : C.muted } }, label);
           }))
       : React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement('button', { onClick: onBack,
