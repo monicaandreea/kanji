@@ -4894,6 +4894,89 @@ const bookCoverKey = (id) => `kanji-book-${id}-cover`;
 const bookCoverKeyOf = (b) => b.coverTs ? `kanji-book-${b.id}-cover-${b.coverTs}` : bookCoverKey(b.id);
 const bookTlKey = (id, i) => `kanji-book-${id}-tl-${i}`;
 const bookEnKey = (id, i) => `kanji-book-${id}-en-${i}`;   // a chapter of the uploaded English edition
+// ---- Machine translation of many paragraphs --------------------------------
+// Translates the paragraphs listed in todo (indexes into paras). Neighbouring
+// paragraphs go in batches of up to 20, or about 3,000 characters; paragraphs that
+// are already translated split a batch, so every batch is one unbroken stretch of
+// text. A batch that does not come back complete is redone one paragraph at a time.
+// h = { stopped(), keep(i, text), fail(n), save(), show() }. Returns { quota }.
+async function mtlTranslateParas(paras, zh, todo, h) {
+  let next = 0, quota = false;
+  const clean = (i) => (paras[i] || '').replace(/^zh>\s?/, '').trim();
+  const batches = [];
+  let cur = [], size = 0;
+  todo.forEach(i => {
+    const len = clean(i).length;
+    if (cur.length && (cur.length >= 20 || size + len > 3000 || i !== cur[cur.length - 1] + 1)) { batches.push(cur); cur = []; size = 0; }
+    cur.push(i); size += len;
+  });
+  if (cur.length) batches.push(cur);
+  const one = async (i) => {
+    const r = await fetchTranslation(paras[i], zh, translationContext(paras, i));
+    // An answer that arrives after Stop was still paid for, so it is kept.
+    if (r.text) h.keep(i, r.text); else if (!h.stopped()) { h.fail(1); if (r.error === 'quota') quota = true; }
+    h.show();
+  };
+  const worker = async () => {
+    while (next < batches.length && !h.stopped() && !quota) {
+      const batch = batches[next++];
+      if (batch.length > 1) {
+        const r = await fetchTranslationBatch(batch.map(i => ({ n: i + 1, text: clean(i) })), zh, translationContext(paras, batch[0]).before);
+        if (r.items) { batch.forEach(i => h.keep(i, r.items[i + 1])); await h.save(); h.show(); continue; }
+        if (h.stopped()) return;
+        if (r.error === 'quota') { quota = true; h.fail(batch.length); h.show(); continue; }
+        // The batch did not come back complete: do these paragraphs one at a time.
+      }
+      for (const i of batch) { if (h.stopped() || quota) break; await one(i); }
+      await h.save();
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  return { quota };
+}
+// Whole-book translation. It lives outside the screens, so it keeps going while you
+// use the rest of the app; it stops when the app is closed, and starting it again
+// carries on from what is saved. One book at a time.
+const _bookMtl = { job: null, subs: new Set() };
+function bookMtlSubscribe(f) { _bookMtl.subs.add(f); return () => { _bookMtl.subs.delete(f); }; }
+function bookMtlEmit(ev) { _bookMtl.subs.forEach(f => { try { f(ev); } catch (e) {} }); }
+async function bookMtlStart(book) {
+  if (_bookMtl.job && _bookMtl.job.running) return;
+  const job = { bookId: book.id, running: true, stop: false, ch: 0, chapters: book.chapters.length, done: 0, failed: 0, note: '' };
+  _bookMtl.job = job;
+  bookMtlEmit({ type: 'progress' });
+  const zh = book.lang === 'zh';
+  let quota = false;
+  for (let c = 0; c < job.chapters && !job.stop && !quota; c++) {
+    job.ch = c; bookMtlEmit({ type: 'progress' });
+    let paras = null, saved = null;
+    try { paras = await bookGet(bookChapterKey(book.id, c)); saved = await bookGet(bookTlKey(book.id, c)); } catch (e) {}
+    if (!Array.isArray(paras)) continue;
+    const key = bookTlKey(book.id, c);
+    let map = (saved && typeof saved === 'object') ? { ...saved } : {};
+    const todo = paras.map((p, i) => i).filter(i => !map[i] && (paras[i] || '').trim());
+    if (!todo.length) continue;
+    // Keep whatever the chapter screen saved meanwhile, then store this device's copy.
+    const save = async () => { const now = await bookLocalGet(key); map = { ...((now && typeof now === 'object') ? now : {}), ...map }; await bookLocalPut(key, map); };
+    const r = await mtlTranslateParas(paras, zh, todo, {
+      stopped: () => job.stop,
+      keep: (i, text) => { map[i] = text; job.done++; bookMtlEmit({ type: 'tl', bookId: book.id, ch: c, i, text }); },
+      fail: (n) => { job.failed += n; },
+      save,
+      show: () => bookMtlEmit({ type: 'progress' }),
+    });
+    await save();
+    bookPush(key, map);
+    quota = r.quota;
+  }
+  job.running = false;
+  job.note = quota ? 'The translation allowance has been used up.'
+    : job.stop ? 'Stopped.'
+    : job.failed ? `${job.failed} paragraphs could not be translated. Translate again to retry them.` : 'Done.';
+  bookMtlEmit({ type: 'progress' });
+}
+function bookMtlStop() { if (_bookMtl.job && _bookMtl.job.running) { _bookMtl.job.stop = true; bookMtlEmit({ type: 'progress' }); } }
+
 // ---- Matching an uploaded translation to the book -------------------------
 // book.trGroups = [{ s: [book chapter indexes], e: [translation chapter indexes] }, ...]
 // in reading order. Every book chapter is in exactly one group; a group with no
@@ -5412,48 +5495,27 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const [mtlRun, setMtlRun] = React.useState(null);   // { done, total, failed, note } while running or after
   const mtlStop = React.useRef(false);
   React.useEffect(() => () => { mtlStop.current = true; }, []);
+  // A whole-book translation running in the background: show its paragraphs here as they arrive.
+  React.useEffect(() => bookMtlSubscribe(ev => {
+    if (!ev || ev.type !== 'tl' || ev.bookId !== book.id || ev.ch !== ch || tlRef.current[ev.i]) return;
+    tlRef.current = { ...tlRef.current, [ev.i]: ev.text }; setTl(tlRef.current);
+  }), [book.id, ch]);
   const translateAll = async () => {
     if (!paras || (mtlRun && mtlRun.running)) return;
+    if (_bookMtl.job && _bookMtl.job.running && _bookMtl.job.bookId === book.id) { setMtlRun({ done: 0, total: 0, failed: 0, note: 'The whole book is being translated.' }); return; }
     const todo = paras.map((p, i) => i).filter(i => !tlRef.current[i] && (paras[i] || '').trim());
     if (!todo.length) { setMtlRun({ done: 0, total: 0, failed: 0, note: 'Every paragraph already has one.' }); return; }
     mtlStop.current = false;
-    let done = 0, failed = 0, next = 0, quota = false;
+    let done = 0, failed = 0, quota = false;
     setMtlRun({ running: true, done, total: todo.length, failed });
-    const zh = book.lang === 'zh';
-    const clean = (i) => (paras[i] || '').replace(/^zh>\s?/, '').trim();
-    const keep = (i, text) => { tlRef.current = { ...tlRef.current, [i]: text }; setTl(tlRef.current); done++; };
-    const show = () => setMtlRun({ running: true, done, total: todo.length, failed });
-    // Batches of neighbouring paragraphs: up to 20, or about 3,000 characters. Paragraphs
-    // already translated split a batch, so every batch is one unbroken stretch of text.
-    const batches = [];
-    let cur = [], size = 0;
-    todo.forEach(i => {
-      const len = clean(i).length;
-      if (cur.length && (cur.length >= 20 || size + len > 3000 || i !== cur[cur.length - 1] + 1)) { batches.push(cur); cur = []; size = 0; }
-      cur.push(i); size += len;
+    const r = await mtlTranslateParas(paras, book.lang === 'zh', todo, {
+      stopped: () => mtlStop.current,
+      keep: (i, text) => { tlRef.current = { ...tlRef.current, [i]: text }; setTl(tlRef.current); done++; },
+      fail: (n) => { failed += n; },
+      save: () => saveTl(),
+      show: () => setMtlRun({ running: true, done, total: todo.length, failed }),
     });
-    if (cur.length) batches.push(cur);
-    const one = async (i) => {
-      const r = await fetchTranslation(paras[i], zh, translationContext(paras, i));
-      if (mtlStop.current) return;
-      if (r.text) keep(i, r.text); else { failed++; if (r.error === 'quota') quota = true; }
-      show();
-    };
-    const worker = async () => {
-      while (next < batches.length && !mtlStop.current && !quota) {
-        const batch = batches[next++];
-        if (batch.length > 1) {
-          const r = await fetchTranslationBatch(batch.map(i => ({ n: i + 1, text: clean(i) })), zh, translationContext(paras, batch[0]).before);
-          if (mtlStop.current) return;
-          if (r.items) { batch.forEach(i => keep(i, r.items[i + 1])); saveTl(); show(); continue; }
-          if (r.error === 'quota') { quota = true; failed += batch.length; show(); continue; }
-          // The batch did not come back complete: do these paragraphs one at a time.
-        }
-        for (const i of batch) { if (mtlStop.current || quota) break; await one(i); }
-        saveTl();
-      }
-    };
-    await Promise.all([worker(), worker()]);
+    quota = r.quota;
     saveTl();
     if (!mtlStop.current || quota) setMtlRun({ done, total: todo.length, failed,
       note: quota ? 'The translation allowance has been used up.' : failed ? `${failed} could not be translated. Apply again to retry them.` : 'Done.' });
@@ -5932,9 +5994,18 @@ function BooksMode({ switchEl, readerProps }) {
     saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, unsynced: !(ok && ok2) } : b));
     setBusy('');
   };
+  // Whole-book machine translation (runs in the background; see bookMtlStart).
+  const [, setMtlTick] = useState(0);
+  useEffect(() => bookMtlSubscribe(ev => { if (ev && ev.type === 'progress') setMtlTick(t => t + 1); }), []);
+  const translateBook = (book) => {
+    const chars = (book.lens || []).reduce((a, n) => a + (n || 0), 0);
+    askConfirm(`Translate the whole book with MTL? ${book.chapters.length} chapters${chars ? `, about ${chars.toLocaleString()} characters` : ''}. Paragraphs that already have one are skipped. It keeps going while you use the app, and stops if the app is closed.`,
+      { confirmLabel: 'Translate' }).then(ok => { if (ok) bookMtlStart(book); });
+  };
   const removeBook = (book) => {
     askConfirm(`Delete "${book.title}"?`, { confirmLabel: 'Delete', danger: true }).then(ok => {
       if (!ok) return;
+      if (_bookMtl.job && _bookMtl.job.bookId === book.id) bookMtlStop();
       setBookEdit(null);
       saveBooks(booksRef.current.filter(b => b.id !== book.id));
       bookDeleteRemote(book.id);
@@ -6033,16 +6104,28 @@ function BooksMode({ switchEl, readerProps }) {
             onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; pickCover(f); } }),
           React.createElement('input', { ref: trFileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
             onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addTranslation(book, f); } }),
-          React.createElement('div', { style: { display: 'flex', gap: 16, alignItems: 'flex-start' } },
-            React.createElement('div', null,
+          React.createElement('div', { style: { display: 'flex', gap: 28, alignItems: 'flex-start', justifyContent: 'center' } },
+            React.createElement('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center' } },
               React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 6 } }, 'Cover'),
               React.createElement(BookCover, { src: bookEdit.cover || covers[bookCoverKeyOf(book)], title: bookEdit.title, width: 60 })),
-            React.createElement('div', { style: { flex: 1, minWidth: 0 } },
-              React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 6 } }, 'English translation'),
-              book.tr
-                ? React.createElement('div', { style: { fontSize: 13, color: C.muted } }, `Added (${book.tr.titles.length} chapters)`)
-                : React.createElement('button', { onClick: () => !busy && trFileRef.current && trFileRef.current.click(),
-                    style: { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer' } }, 'Add EPUB'))),
+            (() => {
+              const job = _bookMtl.job, mine = job && job.bookId === book.id, running = !!(job && job.running);
+              const small = { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer' };
+              const other = running && !mine;
+              return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, minWidth: 0 } },
+                React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: -2 } }, 'English translation'),
+                book.tr
+                  ? React.createElement('div', { style: { fontSize: 13, color: C.muted } }, `Added (${book.tr.titles.length} chapters)`)
+                  : React.createElement('button', { onClick: () => !busy && trFileRef.current && trFileRef.current.click(), style: small }, 'Add EPUB'),
+                (mine && running)
+                  ? React.createElement('button', { onClick: () => bookMtlStop(), style: { ...small, color: C.wrong, borderColor: C.wrong } }, 'Stop')
+                  : React.createElement('button', { onClick: () => !busy && !other && translateBook(book), disabled: other,
+                      style: { ...small, color: other ? C.line : C.muted, cursor: other ? 'default' : 'pointer' } }, 'Translate (MTL)'),
+                (mine || other) && React.createElement('div', { style: { fontSize: 11, color: C.muted, textAlign: 'center', maxWidth: 220, lineHeight: 1.4 } },
+                  other ? 'Another book is being translated.'
+                    : running ? (job.stop ? 'Stopping…' : `Chapter ${job.ch + 1} of ${job.chapters}. ${job.done} paragraphs translated.`)
+                    : `${job.done} paragraphs translated. ${job.note}`));
+            })()),
           note && React.createElement('div', { style: { marginTop: 12 } }, note),
           // Same row of buttons as a word's sheet.
           (() => {
