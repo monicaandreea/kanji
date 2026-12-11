@@ -4117,10 +4117,37 @@ async function fetchTatoebaExamples(word, limit, zh) {
 
 // Translate one paragraph to English through the worker (DeepL).
 // Returns { text } or { error: 'quota' | 'failed' }.
-async function fetchTranslation(text, zh) {
+// The paragraphs around paragraph i, sent with it so the translator knows who is
+// speaking and who the pronouns refer to. They are context only, never translated.
+function translationContext(paras, i) {
+  const clean = (t) => (t || '').toString().replace(/^zh>\s?/, '').trim();
+  const before = (paras || []).slice(Math.max(0, i - 3), i).map(clean).filter(Boolean).join('\n\n').slice(-1200);
+  const after = clean((paras || [])[i + 1]).slice(0, 400);
+  return { before, after };
+}
+// Several paragraphs in one request (whole-chapter translation). items = [{ n, text }];
+// the answer maps each n to its translation. Anything other than a complete, exact
+// answer is an error, and the caller then translates those paragraphs one at a time.
+async function fetchTranslationBatch(items, zh, before) {
   try {
     const res = await fetch(`${TATOEBA_PROXY}/translate`, { method: 'POST',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, from: zh ? 'ZH' : 'JA' }) });
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items, from: zh ? 'ZH' : 'JA', before: before || '' }) });
+    if (res.status === 429) return { error: 'quota' };
+    if (!res.ok) return { error: 'failed' };
+    const data = await res.json();
+    const got = {};
+    ((data && data.items) || []).forEach(it => { if (it && typeof it.text === 'string' && it.text.trim()) got[it.n] = (got[it.n] === undefined) ? it.text.trim() : null; });
+    for (const it of items) if (!got[it.n]) return { error: 'failed' };
+    if (Object.keys(got).length !== items.length) return { error: 'failed' };
+    return { items: got };
+  } catch (e) { return { error: 'failed' }; }
+}
+async function fetchTranslation(text, zh, ctx) {
+  try {
+    const res = await fetch(`${TATOEBA_PROXY}/translate`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, from: zh ? 'ZH' : 'JA', before: (ctx && ctx.before) || '', after: (ctx && ctx.after) || '' }) });
     if (res.status === 429) return { error: 'quota' };
     if (!res.ok) return { error: 'failed' };
     const data = await res.json();
@@ -4249,8 +4276,24 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
 
   // Readings = Japanese furigana (everywhere) + Chinese pinyin (saved texts only).
   const pinyinOn = !!showContents;                      // render pinyin ruby only in saved texts
-  const hidePy = !!hidePinyin && pinyinOn;
-  const hideFuri = !!hideFurigana;
+  // Which languages this text actually holds: Chinese = "zh>" lines and zh{...} spans;
+  // Japanese = kanji anywhere else (only kanji carry furigana). A reading that the
+  // text cannot have needs no "Hold to show" bar.
+  const langs = React.useMemo(() => {
+    let zh = false, ja = false;
+    (paras || []).forEach(p => {
+      const lines = Array.isArray(p) ? p : (p && p.lines) ? p.lines : [p];
+      lines.forEach(ln => {
+        if (typeof ln !== 'string') return;
+        if (/^(?:\s*(?:-|>|#{1,3})\s+)*\s*zh>/.test(ln)) { zh = true; return; }
+        if (ln.indexOf('zh{') >= 0) zh = true;
+        if (/[\u3400-\u4dbf\u4e00-\u9fff\u3005]/.test(ln.replace(/zh\{[^}]*\}/g, ''))) ja = true;
+      });
+    });
+    return { zh, ja };
+  }, [paras]);
+  const hidePy = !!hidePinyin && pinyinOn && langs.zh;
+  const hideFuri = !!hideFurigana && langs.ja;
   const hideReadings = hideFuri || hidePy;              // whether a reveal control is needed
   // Classes that hide readings until hover; dropped entirely while held (reveal all).
   const readingCls = furiHeld ? '' : [hideFuri ? 'furi-hide' : '', hidePy ? 'pin-hide' : ''].filter(Boolean).join(' ');
@@ -5355,7 +5398,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const src = ((blk && blk.lines) || []).join(' ').replace(/^zh>\s?/, '').trim();
     if (!src) return;
     setTlState(prev => ({ ...prev, [i]: 'loading' }));
-    fetchTranslation(src, book.lang === 'zh').then(r => {
+    fetchTranslation(src, book.lang === 'zh', translationContext(paras, i)).then(r => {
       if (r.text) {
         tlRef.current = { ...tlRef.current, [i]: r.text };
         setTl(tlRef.current);
@@ -5376,17 +5419,41 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     mtlStop.current = false;
     let done = 0, failed = 0, next = 0, quota = false;
     setMtlRun({ running: true, done, total: todo.length, failed });
+    const zh = book.lang === 'zh';
+    const clean = (i) => (paras[i] || '').replace(/^zh>\s?/, '').trim();
+    const keep = (i, text) => { tlRef.current = { ...tlRef.current, [i]: text }; setTl(tlRef.current); done++; };
+    const show = () => setMtlRun({ running: true, done, total: todo.length, failed });
+    // Batches of neighbouring paragraphs: up to 20, or about 3,000 characters. Paragraphs
+    // already translated split a batch, so every batch is one unbroken stretch of text.
+    const batches = [];
+    let cur = [], size = 0;
+    todo.forEach(i => {
+      const len = clean(i).length;
+      if (cur.length && (cur.length >= 20 || size + len > 3000 || i !== cur[cur.length - 1] + 1)) { batches.push(cur); cur = []; size = 0; }
+      cur.push(i); size += len;
+    });
+    if (cur.length) batches.push(cur);
+    const one = async (i) => {
+      const r = await fetchTranslation(paras[i], zh, translationContext(paras, i));
+      if (mtlStop.current) return;
+      if (r.text) keep(i, r.text); else { failed++; if (r.error === 'quota') quota = true; }
+      show();
+    };
     const worker = async () => {
-      while (next < todo.length && !mtlStop.current && !quota) {
-        const i = todo[next++];
-        const r = await fetchTranslation(paras[i], book.lang === 'zh');
-        if (mtlStop.current) return;
-        if (r.text) { tlRef.current = { ...tlRef.current, [i]: r.text }; setTl(tlRef.current); done++; if (done % 10 === 0) saveTl(); }
-        else { failed++; if (r.error === 'quota') quota = true; }
-        setMtlRun({ running: true, done, total: todo.length, failed });
+      while (next < batches.length && !mtlStop.current && !quota) {
+        const batch = batches[next++];
+        if (batch.length > 1) {
+          const r = await fetchTranslationBatch(batch.map(i => ({ n: i + 1, text: clean(i) })), zh, translationContext(paras, batch[0]).before);
+          if (mtlStop.current) return;
+          if (r.items) { batch.forEach(i => keep(i, r.items[i + 1])); saveTl(); show(); continue; }
+          if (r.error === 'quota') { quota = true; failed += batch.length; show(); continue; }
+          // The batch did not come back complete: do these paragraphs one at a time.
+        }
+        for (const i of batch) { if (mtlStop.current || quota) break; await one(i); }
+        saveTl();
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    await Promise.all([worker(), worker()]);
     saveTl();
     if (!mtlStop.current || quota) setMtlRun({ done, total: todo.length, failed,
       note: quota ? 'The translation allowance has been used up.' : failed ? `${failed} could not be translated. Apply again to retry them.` : 'Done.' });
