@@ -2002,13 +2002,29 @@ function MasterCheck({ item }) {
 
 // The word popups as a panel along the bottom of a book's text on a wide screen
 // ("wide" = where the text is: { left, width }). Everywhere else they are the usual box.
-const widePanelOuter = { display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-start', padding: 0 };
-const widePanelBox = (wide) => ({ marginLeft: wide.left, width: wide.width, maxWidth: 'none', borderRadius: '14px 14px 0 0', maxHeight: '70vh', boxSizing: 'border-box' });
+// The page behind is not dimmed and stays usable (it scrolls, words can be tapped), and the
+// panel closes only with its X.
+const widePanelOuter = { display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-start', padding: 0, background: 'none', pointerEvents: 'none' };
+const widePanelBox = (wide) => ({ marginLeft: wide.left, width: wide.width, maxWidth: 'none', borderRadius: '14px 14px 0 0', maxHeight: '70vh', boxSizing: 'border-box',
+  pointerEvents: 'auto', border: `1px solid ${C.line}`, borderBottom: 'none', boxShadow: '0 -4px 18px rgba(0,0,0,0.12)' });
+// While the panel is open the page gets that much extra room at the bottom, so the last
+// paragraphs can still be scrolled up above it.
+function useWidePanelRoom(ref, on) {
+  React.useLayoutEffect(() => {
+    if (!on || !ref.current) return;
+    const prev = document.body.style.paddingBottom;
+    document.body.style.paddingBottom = Math.round(ref.current.getBoundingClientRect().height) + 'px';
+    return () => { document.body.style.paddingBottom = prev; };
+  });
+}
 const widePanelHead = () => ({ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 12, marginBottom: 12, borderBottom: `1px solid ${C.line}` });
 const widePanelRight = () => ({ flex: 1, minWidth: 0, borderLeft: `1px solid ${C.line}`, paddingLeft: 20 });
 
 function WordPopup({ token, onClose, onAdd, existing }) {
-  React.useEffect(() => { scrollLock(true); return () => scrollLock(false); }, []);   // no scrolling behind the popup
+  const isWide = !!(token && token.wide);
+  React.useEffect(() => { if (isWide) return; scrollLock(true); return () => scrollLock(false); }, [isWide]);   // no scrolling behind the popup
+  const panelRef = React.useRef(null);
+  useWidePanelRoom(panelRef, isWide);
   const [info, setInfo] = React.useState(undefined);
   const [added, setAdded] = React.useState(false);
   const [cedictReady, setCedictReady] = React.useState(!!cedictData);
@@ -2170,10 +2186,10 @@ function WordPopup({ token, onClose, onAdd, existing }) {
   ];
 
   return React.createElement('div', {
-    onClick: onClose,
+    onClick: wide ? undefined : onClose,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 320,
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : {}) }},
-    React.createElement('div', {
+    React.createElement('div', { ref: panelRef,
       onClick: e => e.stopPropagation(),
       style: { background: C.paper, borderRadius: 14, padding: 22, width: '100%', maxWidth: 360,
         maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : {}) }},
@@ -2417,7 +2433,10 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
 function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wide }) {
   const [added, setAdded] = React.useState(false);
   const isOpen = !!entry;
-  React.useEffect(() => { if (!isOpen) return; scrollLock(true); return () => scrollLock(false); }, [isOpen]);   // no scrolling behind the popup
+  const isWide = !!wide;
+  React.useEffect(() => { if (!isOpen || isWide) return; scrollLock(true); return () => scrollLock(false); }, [isOpen, isWide]);   // no scrolling behind the popup
+  const panelRef = React.useRef(null);
+  useWidePanelRoom(panelRef, isOpen && isWide);
   // A character opened from this popup (its own card, shown in place of the word).
   const [charView, setCharView] = React.useState(null);
   React.useEffect(() => { setAdded(false); setCharView(null); }, [entry && entry.simp]);
@@ -2464,10 +2483,10 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
     showTrad && React.createElement('span', { style: { fontSize: 13, color: C.muted, marginLeft: 10 } }, `trad. ${entry.trad}`));
   const zhCloseEl = React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕');
   return React.createElement('div', {
-    onClick: onClose,
+    onClick: wide ? undefined : onClose,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340,
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : {}) } },
-    React.createElement('div', {
+    React.createElement('div', { ref: panelRef,
       onClick: e => e.stopPropagation(),
       style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : {}) } },
       charView ? React.createElement(React.Fragment, null,
@@ -4659,8 +4678,8 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     // In a book, a tapped word carries the paragraph it sits in (and that paragraph's
     // translation), so saving the word can keep it as an example sentence.
     const blkIdx = parseInt(key, 10);
-    const tapZh = sentenceFor ? (e) => { const src = sentenceFor(blkIdx); setZhEntry(src ? { ...e, src } : e); } : setZhEntry;
-    const tapJa = (sentenceFor && onTapWord) ? (t) => { const src = sentenceFor(blkIdx), wide = wideBox(); onTapWord((src || wide) ? { ...t, ...(src ? { src } : {}), ...(wide ? { wide } : {}) } : t); } : onTapWord;
+    const tapZh = sentenceFor ? (e) => { const src = sentenceFor(blkIdx); if (onTapWord && wideBox()) onTapWord(null); setZhEntry(src ? { ...e, src } : e); } : setZhEntry;
+    const tapJa = (sentenceFor && onTapWord) ? (t) => { const src = sentenceFor(blkIdx), wide = wideBox(); if (wide) setZhEntry(null); onTapWord((src || wide) ? { ...t, ...(src ? { src } : {}), ...(wide ? { wide } : {}) } : t); } : onTapWord;
     let line = rawLine;
     // Horizontal rule: a line of three or more dashes.
     if (/^-{3,}$/.test(line.trim())) {
