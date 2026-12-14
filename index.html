@@ -2235,7 +2235,7 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
 // The Japanese side of a Chinese word: the same characters as a Japanese word
 // (whole word) and/or each character's Japanese meaning, with dictionary links.
 // Shared by the Chinese word popup (reading a text) and the saved-word sheet.
-function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider }) {
+function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJa }) {
   // Resolve any character-level Japanese misses from kanjiapi.dev (live), merging
   // the results in so single kanji like 去 (not a JMdict word) still get a meaning.
   const [charFills, setCharFills] = React.useState({});
@@ -2285,7 +2285,11 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider }) {
     jp.whole && React.createElement('div', { style: { marginBottom: jp.chars ? 12 : 0 } },
       React.createElement('div', { style: { fontSize: 11, color: C.gold, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE'),
       React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-        React.createElement('span', { style: { fontSize: 18, fontWeight: 700, color: C.ink } }, jp.whole.word),
+        // The same word in Japanese: tappable like a Japanese word anywhere else (opens its usual screen).
+        React.createElement('span', onTapJa
+          ? { onClick: () => onTapJa({ basic: jp.whole.word, surface: jp.whole.word, reading: jp.whole.reading || '' }), title: 'Open this Japanese word',
+              style: { fontSize: 18, fontWeight: 700, color: C.ink, cursor: 'pointer', borderBottom: `1px dotted ${C.gold}`, paddingBottom: 1 } }
+          : { style: { fontSize: 18, fontWeight: 700, color: C.ink } }, jp.whole.word),
         jp.whole.reading && React.createElement('span', { style: { fontSize: 13, color: C.muted } }, jp.whole.reading),
         dictBtn(jp.whole.word)
       ),
@@ -2309,7 +2313,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider }) {
 
 // Popup for a Chinese word tapped in a text or the dictionary: reading + meaning,
 // the Japanese side of the same characters, and an Add-to-words button.
-function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict }) {
+function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa }) {
   const [added, setAdded] = React.useState(false);
   React.useEffect(() => { setAdded(false); }, [entry && entry.simp]);
   if (!entry) return null;
@@ -2354,7 +2358,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict }) {
           React.createElement(MasterCheck, { item: (_zhSave.list || []).find(x => x.word === entry.simp) })
         );
       })(),
-      React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, divider: true })
+      React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, divider: true, onTapJa })
     )
   );
 }
@@ -4600,7 +4604,9 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       React.createElement('span', { style: { fontSize: 14, color: furiHeld ? '#fff' : C.gold } }, barIcon),
       React.createElement('span', null, 'Hold to show ' + barLabel)
     ),
-    zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict })
+    zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict,
+      // The Japanese word's own screen replaces this one.
+      onTapJa: onTapWord ? (t) => { setZhEntry(null); onTapWord(t); } : undefined })
   );
 }
 
@@ -7823,7 +7829,8 @@ function App() {
     ),
     kanjiPopup && React.createElement(KanjiPopup, { char:kanjiPopup, onClose:()=>setKanjiPopup(null), items }),
     zhTap && React.createElement(ChineseWordPopup, { entry: zhTap, onClose: () => setZhTap(null),
-      onOpenDict: (w) => { setZhTap(null); setEditWordTarget(null); openDictionaryFor(w); }, inUserDict }),
+      onOpenDict: (w) => { setZhTap(null); setEditWordTarget(null); openDictionaryFor(w); }, inUserDict,
+      onTapJa: (t) => { setZhTap(null); setWordPopup(t); } }),
     wordPopup && React.createElement(WordPopup, { token:wordPopup, onClose:()=>setWordPopup(null),
       existing:items, onAdd:(w)=>handleAdd(w) }),
     editWordTarget && React.createElement(AddWordForm, { editItem:editWordTarget,
