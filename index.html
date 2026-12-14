@@ -1983,8 +1983,10 @@ function WordPopup({ token, onClose, onAdd, existing }) {
 
   const doAdd = () => {
     const meanings = allMeanings.slice(0, 4);
-    const exs = (info && info.examples ? info.examples : []).slice(0, 3)
+    let exs = (info && info.examples ? info.examples : []).slice(0, 3)
       .filter(e => e && e.ja).map(e => ({ ja: e.ja, en: e.en || null }));
+    // Saved from a book: the paragraph it came from goes first (not for a "see also" word).
+    if (!override && token.src && token.src.text) exs = [{ ja: token.src.text, en: token.src.en || null }, ...exs.filter(e => e.ja !== token.src.text)];
     onAdd({
       id: `sentence-${lookup}-${Date.now()}`,
       word: lookup,
@@ -2311,7 +2313,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict }) {
         const label = alreadyHave ? 'Already in your words' : added ? '✓ Added' : '+ Add to my words';
         return React.createElement('div', { style: { display: 'flex', gap: 8, marginTop: 14 } },
           React.createElement('button', {
-            onClick: (alreadyHave || added) ? undefined : () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs }); setAdded(true); },
+            onClick: (alreadyHave || added) ? undefined : () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs, src: entry.src || null }); setAdded(true); },
             disabled: alreadyHave || added,
             style: { ...btn((alreadyHave || added) ? C.line : C.accent, 'white'), flex: 1, minWidth: 0 } },
             label),
@@ -4125,6 +4127,21 @@ function translationContext(paras, i) {
   const after = clean((paras || [])[i + 1]).slice(0, 400);
   return { before, after };
 }
+// True when a "translation" is really the original text handed back: a third or more
+// of it is Chinese characters or kana. Such answers are refused, and saved ones are
+// treated as missing so they get translated again.
+function mtlUntranslated(t) {
+  const s = (t || '').toString().replace(/\s/g, '');
+  if (!s) return true;
+  const cjk = (s.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/g) || []).length;
+  return cjk / s.length >= 0.34;
+}
+// Drop untranslated entries from a saved { paragraph: translation } map.
+function mtlCleanMap(m) {
+  const out = {};
+  if (m && typeof m === 'object') Object.keys(m).forEach(k => { if (typeof m[k] === 'string' && !mtlUntranslated(m[k])) out[k] = m[k]; });
+  return out;
+}
 // Several paragraphs in one request (whole-chapter translation). items = [{ n, text }];
 // the answer maps each n to its translation. Anything other than a complete, exact
 // answer is an error, and the caller then translates those paragraphs one at a time.
@@ -4137,7 +4154,7 @@ async function fetchTranslationBatch(items, zh, before) {
     if (!res.ok) return { error: 'failed' };
     const data = await res.json();
     const got = {};
-    ((data && data.items) || []).forEach(it => { if (it && typeof it.text === 'string' && it.text.trim()) got[it.n] = (got[it.n] === undefined) ? it.text.trim() : null; });
+    ((data && data.items) || []).forEach(it => { if (it && typeof it.text === 'string' && !mtlUntranslated(it.text)) got[it.n] = (got[it.n] === undefined) ? it.text.trim() : null; });
     for (const it of items) if (!got[it.n]) return { error: 'failed' };
     if (Object.keys(got).length !== items.length) return { error: 'failed' };
     return { items: got };
@@ -4151,7 +4168,7 @@ async function fetchTranslation(text, zh, ctx) {
     if (res.status === 429) return { error: 'quota' };
     if (!res.ok) return { error: 'failed' };
     const data = await res.json();
-    return data && data.text ? { text: data.text } : { error: 'failed' };
+    return (data && data.text && !mtlUntranslated(data.text)) ? { text: data.text } : { error: 'failed' };
   } catch (e) { return { error: 'failed' }; }
 }
 
@@ -4265,7 +4282,7 @@ function renderInline(text, renderRun, keyBase) {
   return runs.map((r, k) => renderRun(r.text, `${keyBase}-${k}`, r.bold, r.zh));
 }
 
-function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin, gap, blockExtra }) {
+function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin, gap, blockExtra, sentenceFor }) {
   const BASE = baseSize || 18;  // base font size; headings scale from it
   const [zhEntry, setZhEntry] = React.useState(() => { const e = _reopen.readZh; _reopen.readZh = null; return e; }); // tapped Chinese word
   React.useEffect(() => { _openNow.readZh = zhEntry; return () => { _openNow.readZh = null; }; }, [zhEntry]);
@@ -4375,6 +4392,11 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   // prefix "zh> ". Japanese text is word-tappable; Chinese text uses the Chinese
   // segmenter + dictionary.
   const renderLine = (rawLine, key) => {
+    // In a book, a tapped word carries the paragraph it sits in (and that paragraph's
+    // translation), so saving the word can keep it as an example sentence.
+    const blkIdx = parseInt(key, 10);
+    const tapZh = sentenceFor ? (e) => { const src = sentenceFor(blkIdx); setZhEntry(src ? { ...e, src } : e); } : setZhEntry;
+    const tapJa = (sentenceFor && onTapWord) ? (t) => { const src = sentenceFor(blkIdx); onTapWord(src ? { ...t, src } : t); } : onTapWord;
     let line = rawLine;
     // Horizontal rule: a line of three or more dashes.
     if (/^-{3,}$/.test(line.trim())) {
@@ -4404,13 +4426,13 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     if (isZh) {
       inner = renderInline(line, (txt, k, bold) =>
         React.createElement(bold ? 'strong' : 'span', { key: k },
-          React.createElement(TappableChinese, { sentence: txt, onTapZh: setZhEntry, pinyin: !!showContents })
+          React.createElement(TappableChinese, { sentence: txt, onTapZh: tapZh, pinyin: !!showContents })
         ), key);
     } else {
       inner = renderInline(line, (txt, k, bold, zh) =>
         React.createElement(bold ? 'strong' : 'span', { key: k },
-          zh ? React.createElement(TappableChinese, { sentence: txt, onTapZh: setZhEntry, pinyin: !!showContents })
-             : React.createElement(TappableSentence, { sentence: txt, onTapWord })
+          zh ? React.createElement(TappableChinese, { sentence: txt, onTapZh: tapZh, pinyin: !!showContents })
+             : React.createElement(TappableSentence, { sentence: txt, onTapWord: tapJa })
         ), key);
     }
     // Headings get a ref (and scroll-margin) so the Contents can jump to them.
@@ -4953,11 +4975,11 @@ async function bookMtlStart(book) {
     try { paras = await bookGet(bookChapterKey(book.id, c)); saved = await bookGet(bookTlKey(book.id, c)); } catch (e) {}
     if (!Array.isArray(paras)) continue;
     const key = bookTlKey(book.id, c);
-    let map = (saved && typeof saved === 'object') ? { ...saved } : {};
+    let map = mtlCleanMap(saved);
     const todo = paras.map((p, i) => i).filter(i => !map[i] && (paras[i] || '').trim());
     if (!todo.length) continue;
     // Keep whatever the chapter screen saved meanwhile, then store this device's copy.
-    const save = async () => { const now = await bookLocalGet(key); map = { ...((now && typeof now === 'object') ? now : {}), ...map }; await bookLocalPut(key, map); };
+    const save = async () => { const now = await bookLocalGet(key); map = { ...mtlCleanMap(now), ...map }; await bookLocalPut(key, map); };
     const r = await mtlTranslateParas(paras, zh, todo, {
       stopped: () => job.stop,
       keep: (i, text) => { map[i] = text; job.done++; bookMtlEmit({ type: 'tl', bookId: book.id, ch: c, i, text }); },
@@ -5384,7 +5406,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     let alive = true;
     setParas(undefined); setTl({}); setTlOpen({}); setOwnOpen({}); setTlState({}); setMtlRun(null); mtlStop.current = true; tlRef.current = {};
     bookGet(bookChapterKey(book.id, ch)).then(v => { if (alive) setParas(Array.isArray(v) ? v : null); });
-    bookGet(bookTlKey(book.id, ch)).then(v => { if (alive && v && typeof v === 'object') { tlRef.current = { ...v, ...tlRef.current }; setTl(tlRef.current); } });
+    bookGet(bookTlKey(book.id, ch)).then(v => { if (alive && v && typeof v === 'object') { tlRef.current = { ...mtlCleanMap(v), ...tlRef.current }; setTl(tlRef.current); } });
     return () => { alive = false; };
   }, [book.id, ch]);
   // The uploaded translation, when the book has one. This chapter belongs to a
@@ -5693,7 +5715,13 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13, lineHeight: 1.6 } },
           'This chapter is not on this device and could not be downloaded. Check your connection and try again.')
       : React.createElement('div', { ref: boxRef, style: { display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 64 } },
-          React.createElement(ProcessedText, { ...readerProps, paras: blocks, showContents: true, gap: 14, blockExtra }),
+          React.createElement(ProcessedText, { ...readerProps, paras: blocks, showContents: true, gap: 14, blockExtra,
+            sentenceFor: (i) => {
+              const text = ((paras && paras[i]) || '').replace(/^zh>\s?/, '').replace(/\s*\n\s*/g, ' ').trim();
+              if (!text) return null;
+              const mt = tlRef.current[i], own = enText(i);
+              return { text, en: (mt && !mtlUntranslated(mt)) ? mt : (own ? own.join(' ') : null) };
+            } }),
           nav)
   );
 }
@@ -6390,7 +6418,10 @@ function App() {
   const [zhWordsFilter, setZhWordsFilter] = useState('all');
   const addZhWord = (entry) => setZhWords(prev => {
     if (prev.some(x => x.word === entry.word)) return prev;
-    const next = [...prev, { id: `zh-${entry.word}-${Date.now()}`, word: entry.word, reading: entry.reading || '', meanings: entry.meanings || [], lang: 'zh', ts: Date.now() }];
+    // Saved from a book: keep the paragraph it came from (with its translation) as the example sentence.
+    const src = (entry.src && entry.src.text) ? { ja: entry.src.text, en: entry.src.en || null } : null;
+    const next = [...prev, { id: `zh-${entry.word}-${Date.now()}`, word: entry.word, reading: entry.reading || '', meanings: entry.meanings || [], lang: 'zh', ts: Date.now(),
+      ...(src ? { sentences: [src], sentence: src.ja, sentenceEn: src.en } : {}) }];
     storageSet(ZH_WORDS_KEY, next);
     return next;
   });
