@@ -2048,6 +2048,11 @@ function WordPopup({ token, onClose, onAdd, existing }) {
             onClick: () => setOverride(null),
             style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4 }
           }, `← back to ${token.basic || token.surface}`),
+          // Opened from a Chinese word's popup: back to that word.
+          (!override && token.onBack) && React.createElement('button', {
+            onClick: token.onBack,
+            style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4, display: 'block' }
+          }, `← back to ${token.backLabel || ''}`.trim()),
           React.createElement('div', { style: { fontSize: 30, fontWeight: 700, color: C.ink, lineHeight: 1.1 } },
             React.createElement(TappableKanji, { text: lookup, onTapKanji: (ch) => setKanjiView(ch) })),
           reading && reading !== lookup && React.createElement('div', { style: { fontSize: 14, color: C.muted, marginTop: 2 } }, reading)
@@ -2245,17 +2250,20 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
     const base = japaneseFor(simp, trad);
     if (!base || !base.chars) return;
     let alive = true;
+    // Every character gets the kanji's own entry, the same data the kanji card shows:
+    // up to two kun readings, then up to two on readings, and its meanings. Until that
+    // arrives (or when offline) a character that is also a Japanese word shows that word.
     base.chars.forEach(c => {
-      if (!c.pending) return;
       const forms = [c.word, c.trad].filter(Boolean);
       (async () => {
         for (const f of forms) {
           const info = await fetchKanjiInfo(f);
           if (info && info.meanings && info.meanings.length) {
             if (!alive) return;
+            const kun = (info.kun_readings || []).slice(0, 2).join('、'), on = (info.on_readings || []).slice(0, 2).join('、');
             setCharFills(prev => ({ ...prev, [c.word]: {
-              word: f, reading: (info.kun_readings || []).concat(info.on_readings || []).slice(0, 2).join('、'),
-              meanings: info.meanings.slice(0, 3)
+              word: f, reading: [kun, on].filter(Boolean).join(' · '),
+              meanings: info.meanings.slice(0, 3), kanji: true
             } }));
             return;
           }
@@ -2267,7 +2275,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
   let jp = japaneseFor(simp, trad);
   // Merge in any live-fetched character meanings; drop chars still unresolved.
   if (jp && jp.chars) {
-    const merged = jp.chars.map(c => c.pending ? (charFills[c.word] || null) : c).filter(Boolean);
+    const merged = jp.chars.map(c => charFills[c.word] || (c.pending ? null : c)).filter(Boolean);
     jp = merged.length ? { whole: jp.whole || null, chars: merged }
                        : (jp.whole ? { whole: jp.whole } : null);
   }
@@ -2304,7 +2312,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
             c.reading && React.createElement('span', { style: { fontSize: 12, color: C.muted } }, c.reading),
             dictBtn(c.word)
           ),
-          React.createElement('div', { style: { fontSize: 13, color: C.ink, marginTop: 1, lineHeight: 1.4 } }, c.meanings.join('; '))
+          React.createElement('div', { style: { fontSize: 13, color: C.ink, marginTop: 1, lineHeight: 1.4 } }, c.meanings.join(c.kanji ? ', ' : '; '))
         ))
       )
     )
@@ -4606,7 +4614,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     ),
     zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict,
       // The Japanese word's own screen replaces this one.
-      onTapJa: onTapWord ? (t) => { setZhEntry(null); onTapWord(t); } : undefined })
+      onTapJa: onTapWord ? (t) => { const e = zhEntry; setZhEntry(null); onTapWord({ ...t, backLabel: e.simp, onBack: () => { onTapWord(null); setZhEntry(e); } }); } : undefined })
   );
 }
 
@@ -7830,7 +7838,7 @@ function App() {
     kanjiPopup && React.createElement(KanjiPopup, { char:kanjiPopup, onClose:()=>setKanjiPopup(null), items }),
     zhTap && React.createElement(ChineseWordPopup, { entry: zhTap, onClose: () => setZhTap(null),
       onOpenDict: (w) => { setZhTap(null); setEditWordTarget(null); openDictionaryFor(w); }, inUserDict,
-      onTapJa: (t) => { setZhTap(null); setWordPopup(t); } }),
+      onTapJa: (t) => { const e = zhTap; setZhTap(null); setWordPopup({ ...t, backLabel: e.simp, onBack: () => { setWordPopup(null); setZhTap(e); } }); } }),
     wordPopup && React.createElement(WordPopup, { token:wordPopup, onClose:()=>setWordPopup(null),
       existing:items, onAdd:(w)=>handleAdd(w) }),
     editWordTarget && React.createElement(AddWordForm, { editItem:editWordTarget,
