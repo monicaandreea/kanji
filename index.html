@@ -4942,7 +4942,190 @@ const bookCoverKey = (id) => `kanji-book-${id}-cover`;
 // A replaced cover gets a new key, so other devices fetch it instead of reusing the old one.
 const bookCoverKeyOf = (b) => b.coverTs ? `kanji-book-${b.id}-cover-${b.coverTs}` : bookCoverKey(b.id);
 const bookTlKey = (id, i) => `kanji-book-${id}-tl-${i}`;
+// Your own notes on a chapter: { paragraph: { t: text, ts: when it was last changed } }.
+// A deleted note stays as an empty text with its time, so the deletion reaches other devices.
+const bookNtKey = (id, i) => `kanji-book-${id}-nt-${i}`;
+const bookNoteText = (m, i) => { const n = m && m[i]; return (n && typeof n.t === 'string') ? n.t.trim() : ''; };
+const bookNoteCount = (m) => Object.keys(m || {}).filter(i => bookNoteText(m, i)).length;
+// Two copies of a chapter's notes (this device, the cloud): keep the newer of each note.
+function bookNotesMerge(a, b) {
+  const out = {};
+  [a, b].forEach(m => { if (m && typeof m === 'object') Object.keys(m).forEach(i => {
+    const n = m[i]; if (!n || typeof n.t !== 'string') return;
+    if (!out[i] || (n.ts || 0) > (out[i].ts || 0)) out[i] = n;
+  }); });
+  return out;
+}
+// Line icons (drawn, not emoji): a speech bubble for notes, a bookmark for marked chapters.
+function NoteIcon({ size, filled }) {
+  return React.createElement('svg', { width: size || 18, height: size || 18, viewBox: '0 0 24 24', fill: filled ? 'currentColor' : 'none', stroke: 'currentColor',
+    strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
+    React.createElement('path', { d: 'M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-6l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z' }));
+}
+function BookmarkIcon({ size }) {
+  return React.createElement('svg', { width: size || 14, height: size || 14, viewBox: '0 0 24 24', fill: 'currentColor', stroke: 'currentColor',
+    strokeWidth: 1.8, strokeLinejoin: 'round', style: { display: 'block', flexShrink: 0 }, 'aria-hidden': true },
+    React.createElement('path', { d: 'M7 3h10a1 1 0 0 1 1 1v17l-6-4-6 4V4a1 1 0 0 1 1-1z' }));
+}
 const bookEnKey = (id, i) => `kanji-book-${id}-en-${i}`;   // a chapter of the uploaded English edition
+// ---- Exporting a book as an EPUB --------------------------------------------
+// A small ZIP writer (an EPUB is a zip). The first entry is stored uncompressed,
+// as EPUB requires of its "mimetype" file; the rest are deflated where the browser can.
+let _crcTable = null;
+function zipCrc32(u8) {
+  if (!_crcTable) { _crcTable = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); _crcTable[n] = c >>> 0; } }
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < u8.length; i++) c = _crcTable[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+async function zipDeflate(u8) {
+  if (typeof CompressionStream === 'undefined') return null;
+  try {
+    const cs = new CompressionStream('deflate-raw');
+    const w = cs.writable.getWriter(); w.write(u8); w.close();
+    return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+  } catch (e) { return null; }
+}
+// files = [{ name, data: Uint8Array | string, store? }] -> Blob
+async function zipBuild(files) {
+  const enc = new TextEncoder();
+  const parts = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const raw = typeof f.data === 'string' ? enc.encode(f.data) : f.data;
+    const packed = f.store ? null : await zipDeflate(raw);
+    const use = (packed && packed.length < raw.length) ? packed : raw;
+    const method = use === raw ? 0 : 8;
+    const name = enc.encode(f.name), crc = zipCrc32(raw);
+    const head = new DataView(new ArrayBuffer(30));
+    head.setUint32(0, 0x04034b50, true); head.setUint16(4, 20, true); head.setUint16(6, 0x0800, true); head.setUint16(8, method, true);
+    head.setUint16(10, 0, true); head.setUint16(12, 0x21, true);
+    head.setUint32(14, crc, true); head.setUint32(18, use.length, true); head.setUint32(22, raw.length, true); head.setUint16(26, name.length, true); head.setUint16(28, 0, true);
+    parts.push(new Uint8Array(head.buffer), name, use);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true); cen.setUint16(4, 20, true); cen.setUint16(6, 20, true); cen.setUint16(8, 0x0800, true); cen.setUint16(10, method, true);
+    cen.setUint16(12, 0, true); cen.setUint16(14, 0x21, true);
+    cen.setUint32(16, crc, true); cen.setUint32(20, use.length, true); cen.setUint32(24, raw.length, true); cen.setUint16(28, name.length, true);
+    cen.setUint32(42, offset, true);
+    central.push(new Uint8Array(cen.buffer), name);
+    offset += 30 + name.length + use.length;
+  }
+  const cenSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cenSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/epub+zip' });
+}
+const xmlEsc = (t) => (t == null ? '' : String(t)).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const xmlLines = (t) => xmlEsc(t).split(/\r?\n/).map(x => x.trim()).filter(Boolean).join('<br/>');
+// The book's own translation for every paragraph of one chapter (null where there is
+// none): the same matching the chapter screen uses. cache keeps a group's data between chapters.
+async function bookOwnTranslations(book, ch, cache) {
+  if (!book.tr) return null;
+  const group = bookGroups(book).find(g => g.s.includes(ch));
+  if (!group || !group.e.length) return null;
+  const key = bookAlKey(book.id, group);
+  if (!cache[key]) cache[key] = (async () => {
+    const parts = await Promise.all(group.e.map(j => bookGet(bookEnKey(book.id, j))));
+    if (!parts.every(Array.isArray)) return null;
+    const en = [].concat(...parts);
+    const counts = await Promise.all(group.s.map(c => (book.counts && book.counts[c] != null) ? book.counts[c] : bookGet(bookChapterKey(book.id, c)).then(v => Array.isArray(v) ? v.length : 0)));
+    const total = counts.reduce((a, b) => a + b, 0);
+    const v = await bookGet(key);
+    let asg = null;
+    if (v && Array.isArray(v.a) && v.a.length === en.length) asg = v;
+    else if (Array.isArray(v) && v.length && Array.isArray(v[0])) { try { asg = bookAsgFromPairs(v, en.length); } catch (e) { asg = null; } }
+    if (!asg) asg = bookAsgDefault(total, en.length);
+    const by = {};
+    asg.a.forEach((k0, j) => { if (asg.r[j]) return; const k = Math.max(0, Math.min(k0, total - 1)); (by[k] = by[k] || []).push(en[j]); });
+    return { by, counts };
+  })();
+  const g = await cache[key];
+  if (!g) return null;
+  const off = g.counts.slice(0, group.s.indexOf(ch)).reduce((a, b) => a + b, 0);
+  return { at: (i) => g.by[off + i] || null };
+}
+// How much of the book has a machine translation: paragraphs done, of all that have text.
+async function bookMtlCoverage(book) {
+  let done = 0, total = 0;
+  for (let c = 0; c < book.chapters.length; c++) {
+    const paras = await bookGet(bookChapterKey(book.id, c));
+    if (!Array.isArray(paras)) return { done, total: total || 1, missing: true };
+    const map = mtlCleanMap(await bookLocalGet(bookTlKey(book.id, c)));
+    paras.forEach((p, i) => { if (!(p || '').trim()) return; total++; if (map[i]) done++; });
+  }
+  return { done, total };
+}
+// Build the EPUB. kind 'mtl' = an English-only book made of the machine translation.
+// kind 'both' = every paragraph in the original, then its English (machine translation
+// first, otherwise the book's own), then your note on it. Notes are also listed in
+// notes.json inside the file, so they can be pulled out again later.
+async function bookExportEpub(book, kind, cover) {
+  const both = kind === 'both';
+  const lang = both ? (book.lang === 'zh' ? 'zh' : 'ja') : 'en';
+  const title = `${book.title} (${both ? (book.lang === 'zh' ? '中文' : '日本語') + ' + English' : 'English MTL'})`;
+  const cache = {}, files = [], items = [], spine = [], nav = [], notesOut = [];
+  const page = (t, body) => `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="${lang}" lang="${lang}">\n<head><meta charset="utf-8"/><title>${xmlEsc(t)}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>\n<body>\n${body}\n</body>\n</html>\n`;
+  for (let c = 0; c < book.chapters.length; c++) {
+    const paras = await bookGet(bookChapterKey(book.id, c));
+    if (!Array.isArray(paras)) throw new Error('A chapter is not on this device and could not be downloaded.');
+    const tl = mtlCleanMap(await bookGet(bookTlKey(book.id, c)));
+    const own = both ? await bookOwnTranslations(book, c, cache) : null;
+    const notes = both ? ((await bookLocalGet(bookNtKey(book.id, c))) || {}) : {};
+    const out = [`<h2>${xmlEsc(book.chapters[c])}</h2>`];
+    paras.forEach((p, i) => {
+      const src = (p || '').trim();
+      if (!src) return;
+      if (!both) { out.push(`<p>${xmlLines(tl[i] || '')}</p>`); return; }
+      const o = own && own.at(i);
+      const en = tl[i] || (o ? o.join('\n') : '');
+      const note = bookNoteText(notes, i);
+      out.push(`<div class="para" id="p${i + 1}">`);
+      out.push(`<p class="orig" xml:lang="${lang}" lang="${lang}">${xmlLines(src)}</p>`);
+      if (en) out.push(`<p class="tl" xml:lang="en" lang="en">${xmlLines(en)}</p>`);
+      if (note) { out.push(`<div class="note"><p>${xmlLines(note)}</p></div>`); notesOut.push({ chapter: c + 1, chapterTitle: book.chapters[c], paragraph: i + 1, text: src, translation: en || null, note }); }
+      out.push('</div>');
+    });
+    const name = `ch${String(c + 1).padStart(4, '0')}.xhtml`;
+    files.push({ name: 'OEBPS/' + name, data: page(book.chapters[c], out.join('\n')) });
+    items.push(`<item id="ch${c + 1}" href="${name}" media-type="application/xhtml+xml"/>`);
+    spine.push(`<itemref idref="ch${c + 1}"/>`);
+    nav.push({ name, title: book.chapters[c] });
+  }
+  const css = 'body{line-height:1.6;margin:0 4%;}\nh2{font-size:1.2em;margin:1.2em 0 0.8em;}\np{margin:0 0 0.8em;}\n'
+    + '.para{margin:0 0 1em;}\n.orig{margin:0 0 0.25em;}\n.tl{margin:0 0 0.25em;font-size:0.9em;color:#555;}\n'
+    + '.note{margin:0.3em 0 0;padding:0.35em 0.6em;border-left:3px solid #999;font-size:0.9em;}\n.note p{margin:0;}\n';
+  let coverItem = '', coverMeta = '';
+  const m = (cover || '').match(/^data:(image\/(png|jpeg|jpg|webp|gif));base64,(.+)$/);
+  if (m) {
+    const bin = atob(m[3]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const ext = m[2] === 'jpeg' ? 'jpg' : m[2];
+    files.push({ name: `OEBPS/cover.${ext}`, data: u8, store: true });
+    coverItem = `<item id="cover-image" href="cover.${ext}" media-type="${m[1] === 'image/jpg' ? 'image/jpeg' : m[1]}" properties="cover-image"/>`;
+    coverMeta = '<meta name="cover" content="cover-image"/>';
+  }
+  const uid = 'urn:uuid:' + ((typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : (book.id + '-' + Date.now()));
+  const stamp = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="${lang}">\n<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n`
+    + `<dc:identifier id="uid">${uid}</dc:identifier>\n<dc:title>${xmlEsc(title)}</dc:title>\n<dc:language>${lang}</dc:language>\n`
+    + (book.author ? `<dc:creator>${xmlEsc(book.author)}</dc:creator>\n` : '')
+    + `<meta property="dcterms:modified">${stamp}</meta>\n${coverMeta}\n</metadata>\n<manifest>\n`
+    + '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>\n<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>\n<item id="css" href="style.css" media-type="text/css"/>\n'
+    + (both ? '<item id="notes" href="notes.json" media-type="application/json"/>\n' : '')
+    + (coverItem ? coverItem + '\n' : '') + items.join('\n') + `\n</manifest>\n<spine toc="ncx">\n${spine.join('\n')}\n</spine>\n</package>\n`;
+  const navDoc = page(title, `<nav epub:type="toc" id="toc"><h1>${xmlEsc(title)}</h1><ol>\n${nav.map(n => `<li><a href="${n.name}">${xmlEsc(n.title)}</a></li>`).join('\n')}\n</ol></nav>`);
+  const ncx = `<?xml version="1.0" encoding="UTF-8"?>\n<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">\n<head><meta name="dtb:uid" content="${uid}"/></head>\n<docTitle><text>${xmlEsc(title)}</text></docTitle>\n<navMap>\n`
+    + nav.map((n, k) => `<navPoint id="n${k + 1}" playOrder="${k + 1}"><navLabel><text>${xmlEsc(n.title)}</text></navLabel><content src="${n.name}"/></navPoint>`).join('\n') + '\n</navMap>\n</ncx>\n';
+  const all = [
+    { name: 'mimetype', data: 'application/epub+zip', store: true },
+    { name: 'META-INF/container.xml', data: '<?xml version="1.0" encoding="UTF-8"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>\n</container>\n' },
+    { name: 'OEBPS/content.opf', data: opf }, { name: 'OEBPS/nav.xhtml', data: navDoc }, { name: 'OEBPS/toc.ncx', data: ncx }, { name: 'OEBPS/style.css', data: css },
+    ...(both ? [{ name: 'OEBPS/notes.json', data: JSON.stringify({ book: book.title, exported: stamp, notes: notesOut }, null, 1) }] : []),
+    ...files,
+  ];
+  return { blob: await zipBuild(all), name: title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() + '.epub' };
+}
+
 // ---- Machine translation of many paragraphs --------------------------------
 // Translates the paragraphs listed in todo (indexes into paras). Neighbouring
 // paragraphs go in batches of up to 20, or about 3,000 characters; paragraphs that
@@ -5417,7 +5600,7 @@ function BookCover({ src, title, width, tags }) {
 
 // One chapter, rendered with the same reader as saved texts. Remembers the
 // paragraph you are on and returns to it.
-function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps }) {
+function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps, notesOnly, onClose, onGoPara }) {
   const [paras, setParas] = React.useState(undefined); // undefined = loading, null = unavailable
   const [editing, setEditing] = React.useState(false);   // Edit mode: line the uploaded translation up
   const boxRef = React.useRef(null);
@@ -5434,8 +5617,68 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     setParas(undefined); setTl({}); setTlOpen({}); setOwnOpen({}); setTlState({}); setMtlRun(null); mtlStop.current = true; tlRef.current = {};
     bookGet(bookChapterKey(book.id, ch)).then(v => { if (alive) setParas(Array.isArray(v) ? v : null); });
     bookGet(bookTlKey(book.id, ch)).then(v => { if (alive && v && typeof v === 'object') { tlRef.current = { ...mtlCleanMap(v), ...tlRef.current }; setTl(tlRef.current); } });
+    // Notes: this device's copy at once, then the cloud's, keeping the newer of each note.
+    notesRef.current = {}; setNotes({}); setNoteEdit(null); setNoteOpen(-1);
+    const nk = bookNtKey(book.id, ch);
+    bookLocalGet(nk).then(loc => {
+      if (!alive) return;
+      notesRef.current = bookNotesMerge(loc, notesRef.current); setNotes(notesRef.current);
+      return supabaseGet(nk).then(rem => {
+        if (!alive) return;
+        const remote = rem && rem.value;
+        const merged = bookNotesMerge(notesRef.current, remote);
+        const same = (x, y) => JSON.stringify(x || {}) === JSON.stringify(y || {});
+        if (!same(merged, notesRef.current)) { notesRef.current = merged; setNotes(merged); bookLocalPut(nk, merged); }
+        if (remote && typeof remote === 'object' && !same(merged, remote)) bookPush(nk, merged);
+        noteCountSync(merged);
+      });
+    }).catch(() => {});
     return () => { alive = false; };
   }, [book.id, ch]);
+  // Notes on paragraphs (see bookNtKey).
+  const [notes, setNotes] = React.useState({});
+  const notesRef = React.useRef({});
+  const [noteEdit, setNoteEdit] = React.useState(null);   // { i, text } while the note box is open
+  const [noteOpen, setNoteOpen] = React.useState(-1);     // notes list: the note whose Edit / Go to paragraph links show
+  const bookRef = React.useRef(book); bookRef.current = book;
+  // The book page shows how many notes each chapter has; keep that number right.
+  const noteCountSync = (m) => {
+    const n = bookNoteCount(m), b = bookRef.current, cur = (b.notes && b.notes[ch]) || 0;
+    if (n === cur) return;
+    const next = { ...(b.notes || {}) };
+    if (n) next[ch] = n; else delete next[ch];
+    onPatch({ notes: next });
+  };
+  const saveNote = (i, text) => {
+    const t = (text || '').trim();
+    if (!t && !bookNoteText(notesRef.current, i)) { setNoteEdit(null); return; }
+    notesRef.current = { ...notesRef.current, [i]: { t, ts: Date.now() } };
+    setNotes(notesRef.current); setNoteEdit(null);
+    const nk = bookNtKey(book.id, ch);
+    bookLocalPut(nk, notesRef.current); bookPush(nk, notesRef.current);
+    noteCountSync(notesRef.current);
+  };
+  const noteBox = noteEdit && (() => {
+    const had = !!bookNoteText(notes, noteEdit.i);
+    const b = (label, onClick, extra) => React.createElement('button', { key: label, onClick,
+      style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.muted, ...(extra || {}) } }, label);
+    return React.createElement('div', { onClick: () => setNoteEdit(null),
+      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 330, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
+      React.createElement('div', { onClick: e => e.stopPropagation(),
+        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 380, maxHeight: '85vh', overflowY: 'auto' } },
+        React.createElement('div', { lang: book.lang === 'zh' ? 'zh-Hans' : 'ja',
+          style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 84, overflow: 'hidden', marginBottom: 10 } },
+          ((paras && paras[noteEdit.i]) || '').replace(/^zh>\s?/, '')),
+        React.createElement('textarea', { value: noteEdit.text, autoFocus: true, placeholder: 'Write a note…',
+          onChange: e => setNoteEdit({ i: noteEdit.i, text: e.target.value }),
+          style: { width: '100%', minHeight: 110, boxSizing: 'border-box', fontSize: 15, lineHeight: 1.5, color: C.ink, background: C.card,
+            border: `1px solid ${C.line}`, borderRadius: 8, padding: 10, outline: 'none', resize: 'vertical', fontFamily: 'inherit' } }),
+        React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 10 } },
+          b('Save', () => saveNote(noteEdit.i, noteEdit.text)),
+          had && b('Delete', () => saveNote(noteEdit.i, ''), { color: C.wrong }),
+          React.createElement('div', { style: { flex: 1 } }),
+          b('Cancel', () => setNoteEdit(null)))));
+  })();
   // The uploaded translation, when the book has one. This chapter belongs to a
   // group (see bookGroups): the group's chapters here, read as one run of
   // paragraphs, are matched with the group's translation chapters read the same way.
@@ -5594,6 +5837,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const always = own != null && (editing || book.tlKeepOpen);   // Edit mode, or "keep open", shows every book translation
     const showOwn = always || (own != null && ownOpen[i]) || (editing && items && items.length > 0);
     const saved = !!tl[i];                                        // a machine translation is already stored
+    const noteText = bookNoteText(notes, i);                      // your note on this paragraph, if any
     // MTL is offered where there is no book translation, where one is already saved,
     // or everywhere when "Allow MTL" is on.
     const offerMtl = own == null || saved || !!book.allowMtl;
@@ -5614,8 +5858,11 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           style: { ...sideBtn, color: ownOpen[i] ? C.accent : C.ink } }, arrow(ownOpen[i])),
         (offerMtl && !mtlAlways) && React.createElement('button', { onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide machine translation' : (saved ? 'Show machine translation' : 'Machine-translate this paragraph'),
           style: { ...sideBtn, color: tlOpen[i] ? C.accent : (saved ? C.gold : C.muted), opacity: (tlOpen[i] || saved) ? 1 : 0.6 } },
-          arrow(tlOpen[i], '»'))),
-      below: (showOwn || showMtl) && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 50px 6px 0' } },
+          arrow(tlOpen[i], '»')),
+        // Notes (when "Show annotations" is on): coloured when this paragraph has one.
+        (book.showNotes && !notesOnly) && React.createElement('button', { onClick: () => setNoteEdit({ i, text: noteText }), title: noteText ? 'Open note' : 'Add a note',
+          style: { ...sideBtn, color: noteText ? C.gold : C.muted, opacity: noteText ? 1 : 0.6 } }, React.createElement(NoteIcon, { size: 17 }))),
+      below: (showOwn || showMtl || (notesOnly && noteText)) && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 50px 6px 0' } },
         showOwn && ((items && items.length > 0)
           // Edit mode: every translation paragraph is its own row with its own moves.
           ? items.map((it, n) => React.createElement('div', { key: it.j, style: { marginTop: n ? 10 : 0 } },
@@ -5630,12 +5877,19 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           tl[i] ? tl[i]
             : tlState[i] === 'quota' ? 'The translation allowance has been used up.'
             : tlState[i] === 'failed' ? 'Could not translate this paragraph. Tap MTL twice to try again.'
-            : 'Translating…'))
+            : 'Translating…'),
+        // Notes list: the note itself; tapping it offers Edit and Go to paragraph.
+        (notesOnly && noteText) && React.createElement('div', { onClick: () => setNoteOpen(noteOpen === i ? -1 : i),
+          style: { marginTop: (showOwn || showMtl) ? 8 : 0, background: C.paperDark, color: C.ink, borderRadius: 8, padding: '8px 10px', cursor: 'pointer', whiteSpace: 'pre-wrap' } },
+          noteText,
+          noteOpen === i && React.createElement('div', { style: { marginTop: 6, display: 'flex', gap: 14 } },
+            React.createElement('button', { onClick: (e) => { e.stopPropagation(); setNoteEdit({ i, text: noteText }); }, style: { ...tinyLink, color: C.accent, fontSize: 12 } }, 'Edit'),
+            React.createElement('button', { onClick: (e) => { e.stopPropagation(); onGoPara && onGoPara(i); }, style: { ...tinyLink, color: C.accent, fontSize: 12 } }, 'Go to paragraph'))))
     };
   };
   // Go to the remembered paragraph (or the top of a chapter opened fresh).
   React.useEffect(() => {
-    if (!paras) return;
+    if (!paras || notesOnly) return;
     const target = (book.last && book.last.ch === ch) ? (book.last.para || 0) : 0;
     posRef.current = target;
     const go = () => {
@@ -5648,7 +5902,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   }, [paras]);
   // Track the first paragraph on screen; save it shortly after scrolling stops.
   React.useEffect(() => {
-    if (!paras) return;
+    if (!paras || notesOnly) return;
     let saveT = null, ready = false;
     const readyT = setTimeout(() => { ready = true; }, 1200);
     const onScroll = () => {
@@ -5666,8 +5920,11 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => { window.removeEventListener('scroll', onScroll); clearTimeout(saveT); clearTimeout(readyT); };
   }, [paras, ch]);
-  const text = React.useMemo(() => (paras || []).map(p => (book.lang === 'zh' ? 'zh>' : '') + p).join('\n\n'), [paras, book.lang]);
+  // The notes list shows only the paragraphs that have a note; shown[k] is the real paragraph of block k.
+  const shown = React.useMemo(() => notesOnly ? (paras || []).map((p, i) => i).filter(i => bookNoteText(notes, i)) : null, [notesOnly, paras, notes]);
+  const text = React.useMemo(() => (shown ? shown.map(i => paras[i]) : (paras || [])).map(p => (book.lang === 'zh' ? 'zh>' : '') + p).join('\n\n'), [paras, book.lang, shown]);
   const blocks = React.useMemo(() => toParas(text), [text]);
+  const realIdx = (k) => (shown ? shown[k] : k);
   // Edit mode's settings box. While reading, the word "Edit" turns red when the
   // two sides have never been matched and are not the same length.
   const trInfo = paras ? (() => {
@@ -5679,6 +5936,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const row = (key, left, right) => React.createElement('div', { key, style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 } }, left, right);
     const names = hasTl ? group.e.map(j => book.tr.titles[j]) : [];
     const running = !!(mtlRun && mtlRun.running);
+    const marked = (book.marks || []).includes(ch);
     const el = React.createElement('div', { style: { background: C.paperDark, borderRadius: 10, padding: 14, fontSize: 12, color: C.muted, display: 'flex', flexDirection: 'column', gap: 9 } },
       hasTl
         ? React.createElement(React.Fragment, null,
@@ -5695,6 +5953,10 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       !book.tr && row('swm',
         React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Keep translations open', pill(book.tlKeepOpen ? 'On' : 'Off', !!book.tlKeepOpen, () => onPatch({ tlKeepOpen: !book.tlKeepOpen }), 'keep')),
         null),
+      row('sw2',
+        React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Show annotations', pill(book.showNotes ? 'On' : 'Off', !!book.showNotes, () => onPatch({ showNotes: !book.showNotes }), 'notes')),
+        React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Bookmark chapter', pill(marked ? 'On' : 'Off', marked,
+          () => onPatch({ marks: marked ? (book.marks || []).filter(c => c !== ch) : [...(book.marks || []), ch].sort((a, b) => a - b) }), 'mark'))),
       hasTl && row('am', React.createElement('span', null, 'Auto-match paragraphs'), pill('Apply', false, autoMatch, 'am')),
       autoNote && React.createElement('div', null, autoNote),
       row('all', React.createElement('span', null, 'Whole chapter translation (MTL)'),
@@ -5710,6 +5972,33 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     navBtn('Previous', ch > 0 ? ch - 1 : null),
     React.createElement('div', { style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
     navBtn('Next', ch < book.chapters.length - 1 ? ch + 1 : null));
+  const reader = paras && React.createElement(ProcessedText, { ...readerProps, paras: blocks, showContents: true, gap: 14,
+    blockExtra: (k, blk) => blockExtra(realIdx(k), blk),
+    sentenceFor: (k) => {
+      const i = realIdx(k);
+      const text = ((paras && paras[i]) || '').replace(/^zh>\s?/, '').replace(/\s*\n\s*/g, ' ').trim();
+      if (!text) return null;
+      const mt = tlRef.current[i], own = enText(i);
+      return { text, en: (mt && !mtlUntranslated(mt)) ? mt : (own ? own.join(' ') : null) };
+    } });
+  // The notes list for this chapter, opened from the book page: the paragraphs that
+  // have a note, each with its translation arrows as in the chapter and its note under it.
+  if (notesOnly) {
+    const n = shown ? shown.length : 0;
+    return React.createElement('div', { onClick: onClose,
+      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' } },
+      React.createElement('div', { onClick: e => e.stopPropagation(),
+        style: { background: C.paper, borderRadius: '16px 16px 0 0', padding: '20px 20px 28px', width: '100%', maxWidth: 480, maxHeight: '85vh', overflowY: 'auto', boxSizing: 'border-box' } },
+        React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 12 } },
+          React.createElement('div', { style: { fontSize: 15, fontWeight: 700, color: C.ink, minWidth: 0 } },
+            book.chapters[ch],
+            React.createElement('span', { style: { fontWeight: 400, color: C.muted, fontSize: 12, marginLeft: 8 } }, paras ? `${n} note${n === 1 ? '' : 's'}` : '')),
+          React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted, padding: 0, lineHeight: 1 } }, '✕')),
+        paras === undefined ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: 20, fontSize: 13 } }, 'Loading…')
+          : (paras === null || !n) ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: 20, fontSize: 13 } }, paras === null ? 'This chapter is not on this device and could not be downloaded.' : 'No notes in this chapter.')
+          : React.createElement('div', { ref: boxRef }, reader)),
+      noteBox);
+  }
   return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
     // Reading: Back on the left, Edit on the right. Edit mode: bordered buttons in
     // the middle (Done takes you back to reading), like Update / Cancel on a saved text.
@@ -5742,14 +6031,9 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13, lineHeight: 1.6 } },
           'This chapter is not on this device and could not be downloaded. Check your connection and try again.')
       : React.createElement('div', { ref: boxRef, style: { display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 64 } },
-          React.createElement(ProcessedText, { ...readerProps, paras: blocks, showContents: true, gap: 14, blockExtra,
-            sentenceFor: (i) => {
-              const text = ((paras && paras[i]) || '').replace(/^zh>\s?/, '').replace(/\s*\n\s*/g, ' ').trim();
-              if (!text) return null;
-              const mt = tlRef.current[i], own = enText(i);
-              return { text, en: (mt && !mtlUntranslated(mt)) ? mt : (own ? own.join(' ') : null) };
-            } }),
-          nav)
+          reader,
+          nav),
+    noteBox
   );
 }
 
@@ -5967,6 +6251,15 @@ function BooksMode({ switchEl, readerProps }) {
   const trFileRef = React.useRef(null);
   const coverFileRef = React.useRef(null);
   const [bookEdit, setBookEdit] = React.useState(null);   // { title, author, cover } while the Edit book sheet is open
+  const editOpen = !!bookEdit, jobOn = !!(_bookMtl.job && _bookMtl.job.running);
+  React.useEffect(() => {
+    if (!editOpen || !nav.bookId) return;
+    const b = booksRef.current.find(x => x.id === nav.bookId);
+    if (!b) return;
+    let alive = true;
+    bookMtlCoverage(b).then(r => { if (alive) setMtlCov({ id: b.id, done: r.done, total: r.total }); });
+    return () => { alive = false; };
+  }, [editOpen, nav.bookId, jobOn]);
   const openBookEdit = (book) => { setError(''); setBookEdit({ title: book.title || '', author: book.author || '', cover: null }); };
   const pickCover = async (file) => {
     if (!file) return;
@@ -6048,6 +6341,21 @@ function BooksMode({ switchEl, readerProps }) {
     }
     saveBooks(booksRef.current.map(b => b.id === book.id ? { ...b, unsynced: !(ok && ok2) } : b));
     setBusy('');
+  };
+  const [notesFor, setNotesFor] = useState(null);   // chapter whose notes list is open on the book page
+  // Export (Edit book): the English-only export needs every paragraph machine-translated.
+  const [mtlCov, setMtlCov] = useState(null);       // { id, done, total } for the book being edited
+  const [exporting, setExporting] = useState('');
+  const exportBook = async (book, kind) => {
+    if (exporting) return;
+    setError(''); setExporting(kind);
+    try {
+      const out = await bookExportEpub(book, kind, covers[bookCoverKeyOf(book)]);
+      const url = URL.createObjectURL(out.blob);
+      const a = document.createElement('a'); a.href = url; a.download = out.name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) { setError((e && e.message) || 'Could not make the file.'); }
+    setExporting('');
   };
   // Whole-book machine translation (runs in the background; see bookMtlStart).
   const [, setMtlTick] = useState(0);
@@ -6142,10 +6450,21 @@ function BooksMode({ switchEl, readerProps }) {
             style: { background: C.card, border: `1px solid ${on ? C.gold : C.line}`, borderRadius: 8, padding: '10px 12px',
               display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
             React.createElement('div', { style: { fontSize: 11, color: C.muted, minWidth: 20 } }, i + 1),
-            React.createElement('div', { style: { flex: 1, minWidth: 0, fontSize: 14, color: C.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
-            on && React.createElement('span', { style: { background: C.paperDark, color: C.ink, fontSize: 10, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap', flexShrink: 0 } }, 'Last read'));
+            React.createElement('div', { style: { minWidth: 0, fontSize: 14, color: C.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
+            (book.marks || []).includes(i) && React.createElement('span', { title: 'Bookmarked', style: { color: C.gold, flexShrink: 0, display: 'inline-flex' } }, React.createElement(BookmarkIcon, { size: 14 })),
+            on && React.createElement('span', { style: { background: C.paperDark, color: C.ink, fontSize: 10, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap', flexShrink: 0 } }, 'Last read'),
+            React.createElement('div', { style: { flex: 1 } }),
+            // Notes in this chapter: tap for the list.
+            (book.notes && book.notes[i] > 0) && React.createElement('button', { onClick: (e) => { e.stopPropagation(); setNotesFor(i); }, title: 'Notes in this chapter',
+              style: { background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0 2px 8px', color: C.gold, fontSize: 12, fontWeight: 600,
+                display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 } }, React.createElement(NoteIcon, { size: 16 }), book.notes[i]));
         })
       ),
+      (notesFor != null && notesFor < book.chapters.length) && React.createElement(BookChapter, { key: 'notes:' + book.id + ':' + notesFor, notesOnly: true,
+        book, ch: notesFor, readerProps, onClose: () => setNotesFor(null),
+        onPatch: (patch) => patchBook(book.id, patch),
+        onGoPara: (para) => { const c = notesFor; setNotesFor(null); setPos(book.id, c, para); setNav({ view: 'chapter', bookId: book.id, ch: c }); },
+        onBack: () => {}, onGo: () => {}, onPos: () => {}, onOrganise: () => {} }),
       bookEdit && React.createElement('div', { onClick: () => !busy && setBookEdit(null),
         style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' } },
         React.createElement('div', { onClick: (e) => e.stopPropagation(),
@@ -6159,7 +6478,7 @@ function BooksMode({ switchEl, readerProps }) {
             onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; pickCover(f); } }),
           React.createElement('input', { ref: trFileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
             onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addTranslation(book, f); } }),
-          React.createElement('div', { style: { display: 'flex', gap: 28, alignItems: 'flex-start', justifyContent: 'center' } },
+          React.createElement('div', { style: { display: 'flex', gap: 18, alignItems: 'flex-start', justifyContent: 'center' } },
             React.createElement('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center' } },
               React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 6 } }, 'Cover'),
               React.createElement(BookCover, { src: bookEdit.cover || covers[bookCoverKeyOf(book)], title: bookEdit.title, width: 60 })),
@@ -6180,6 +6499,21 @@ function BooksMode({ switchEl, readerProps }) {
                   other ? 'Another book is being translated.'
                     : running ? (job.stop ? 'Stopping…' : `Chapter ${job.ch + 1} of ${job.chapters}. ${job.done} paragraphs translated.`)
                     : `${job.done} paragraphs translated. ${job.note}`));
+            })(),
+            // Export: EPUB files to read in another app.
+            (() => {
+              const cov = (mtlCov && mtlCov.id === book.id) ? mtlCov : null;
+              const full = !!(cov && cov.total > 0 && cov.done >= cov.total);
+              const small = (off) => ({ background: C.card, color: off ? C.line : C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12,
+                cursor: off ? 'default' : 'pointer', whiteSpace: 'nowrap' });
+              return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, minWidth: 0 } },
+                React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: -2 } }, 'Export'),
+                React.createElement('button', { onClick: () => !busy && full && exportBook(book, 'mtl'), disabled: !full,
+                  title: full ? 'An English-only EPUB of the machine translation' : 'Available once the whole book has a machine translation', style: small(!full) },
+                  exporting === 'mtl' ? 'Making…' : 'English (MTL)'),
+                React.createElement('button', { onClick: () => !busy && exportBook(book, 'both'), title: 'An EPUB with each paragraph, its English and your notes', style: small(false) },
+                  exporting === 'both' ? 'Making…' : `${book.lang === 'zh' ? '中文' : '日本語'} + English`),
+                (cov && !full && cov.done > 0) && React.createElement('div', { style: { fontSize: 11, color: C.muted, textAlign: 'center' } }, `MTL: ${cov.done} of ${cov.total}`));
             })()),
           note && React.createElement('div', { style: { marginTop: 12 } }, note),
           // Same row of buttons as a word's sheet.
