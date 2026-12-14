@@ -41,6 +41,13 @@
   @media (hover: none) { .furibar { display: flex; } }
   .backtotop { bottom: 18px; }
   @media (hover: none) { body.furibar-on .backtotop { bottom: 72px; } } /* lift star above the bar */
+  /* Book chapter: Back / Edit and Previous / Next bars that appear when you scroll up. */
+  .chapbar { position: fixed; left: 0; right: 0; z-index: 55; transition: transform .18s ease, opacity .18s ease; }
+  .chapbar.top { top: 0; }
+  .chapbar.bottom { bottom: 0; }
+  @media (hover: none) { body.furibar-on .chapbar.bottom { bottom: 48px; } } /* sits on top of the hold bar */
+  body.chapbar-on .backtotop { bottom: 70px; }
+  @media (hover: none) { body.furibar-on.chapbar-on .backtotop { bottom: 122px; } }
   /* Hide the browser's built-in clear (x) on type=search; we render our own */
   input[type="search"]::-webkit-search-cancel-button,
   input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
@@ -4309,7 +4316,7 @@ function renderInline(text, renderRun, keyBase) {
   return runs.map((r, k) => renderRun(r.text, `${keyBase}-${k}`, r.bold, r.zh));
 }
 
-function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin, gap, blockExtra, sentenceFor }) {
+function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin, gap, blockExtra, sentenceFor, barZ }) {
   const BASE = baseSize || 18;  // base font size; headings scale from it
   const [zhEntry, setZhEntry] = React.useState(() => { const e = _reopen.readZh; _reopen.readZh = null; return e; }); // tapped Chinese word
   React.useEffect(() => { _openNow.readZh = zhEntry; return () => { _openNow.readZh = null; }; }, [zhEntry]);
@@ -4362,6 +4369,14 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     };
   }, [hideReadings]);
 
+  // Several texts can be on screen at once (a list of notes from many chapters):
+  // holding any one bar reveals the readings in all of them.
+  React.useEffect(() => {
+    const on = (e) => setFuriHeld(!!(e && e.detail));
+    window.addEventListener('kanji-furi-hold', on);
+    return () => window.removeEventListener('kanji-furi-hold', on);
+  }, []);
+  React.useEffect(() => { try { window.dispatchEvent(new CustomEvent('kanji-furi-hold', { detail: furiHeld })); } catch (e) {} }, [furiHeld]);
   // Native (non-passive) touch listeners on the hold bar. React registers touch
   // handlers as passive, so preventDefault there is ignored and Android still
   // fires its long-press gesture (context menu + haptic buzz). Binding touchstart
@@ -4522,7 +4537,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       onPointerLeave: () => setFuriHeld(false),
       onPointerCancel: () => setFuriHeld(false),
       onContextMenu: (e) => e.preventDefault(),   // stop long-press menu + its haptic buzz
-      style: { position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 60,
+      style: { position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: barZ || 60,
         // NOTE: no inline `display` - the .furibar CSS sets it (none on desktop, flex on touch)
         alignItems: 'center', justifyContent: 'center', gap: 8, cursor: 'pointer',
         userSelect: 'none', WebkitUserSelect: 'none', MozUserSelect: 'none', msUserSelect: 'none',
@@ -4956,11 +4971,20 @@ function bookNotesMerge(a, b) {
   }); });
   return out;
 }
+// While a pop-up is open the page behind it must not scroll. Counted, so pop-ups can nest.
+let _scrollLocks = 0;
+function scrollLock(on) {
+  _scrollLocks = Math.max(0, _scrollLocks + (on ? 1 : -1));
+  const v = _scrollLocks > 0 ? 'hidden' : '';
+  document.documentElement.style.overflow = v; document.body.style.overflow = v;
+}
 // Line icons (drawn, not emoji): a speech bubble for notes, a bookmark for marked chapters.
-function NoteIcon({ size, filled }) {
-  return React.createElement('svg', { width: size || 18, height: size || 18, viewBox: '0 0 24 24', fill: filled ? 'currentColor' : 'none', stroke: 'currentColor',
+// written = true draws lines of writing inside the bubble: there is a note here.
+function NoteIcon({ size, written }) {
+  return React.createElement('svg', { width: size || 18, height: size || 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
-    React.createElement('path', { d: 'M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-6l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z' }));
+    React.createElement('path', { d: 'M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-6l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z' }),
+    written && React.createElement('path', { d: 'M7.5 8.5h9M7.5 12.5h6', strokeWidth: 1.6 }));
 }
 function BookmarkIcon({ size }) {
   return React.createElement('svg', { width: size || 14, height: size || 14, viewBox: '0 0 24 24', fill: 'currentColor', stroke: 'currentColor',
@@ -5046,10 +5070,11 @@ async function bookOwnTranslations(book, ch, cache) {
   return { at: (i) => g.by[off + i] || null };
 }
 // How much of the book has a machine translation: paragraphs done, of all that have text.
-async function bookMtlCoverage(book) {
+// localOnly: look only at what this device holds (never downloads chapters just to count).
+async function bookMtlCoverage(book, localOnly) {
   let done = 0, total = 0;
   for (let c = 0; c < book.chapters.length; c++) {
-    const paras = await bookGet(bookChapterKey(book.id, c));
+    const paras = await (localOnly ? bookLocalGet : bookGet)(bookChapterKey(book.id, c));
     if (!Array.isArray(paras)) return { done, total: total || 1, missing: true };
     const map = mtlCleanMap(await bookLocalGet(bookTlKey(book.id, c)));
     paras.forEach((p, i) => { if (!(p || '').trim()) return; total++; if (map[i]) done++; });
@@ -5600,7 +5625,7 @@ function BookCover({ src, title, width, tags }) {
 
 // One chapter, rendered with the same reader as saved texts. Remembers the
 // paragraph you are on and returns to it.
-function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps, notesOnly, onClose, onGoPara }) {
+function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps, notesOnly, embedded, onClose, onGoPara }) {
   const [paras, setParas] = React.useState(undefined); // undefined = loading, null = unavailable
   const [editing, setEditing] = React.useState(false);   // Edit mode: line the uploaded translation up
   const boxRef = React.useRef(null);
@@ -5649,6 +5674,12 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     if (n) next[ch] = n; else delete next[ch];
     onPatch({ notes: next });
   };
+  const lockScroll = (!!notesOnly && !embedded) || !!noteEdit;
+  React.useEffect(() => {
+    if (!lockScroll) return;
+    scrollLock(true);
+    return () => scrollLock(false);
+  }, [lockScroll]);
   const saveNote = (i, text) => {
     const t = (text || '').trim();
     if (!t && !bookNoteText(notesRef.current, i)) { setNoteEdit(null); return; }
@@ -5662,17 +5693,18 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const had = !!bookNoteText(notes, noteEdit.i);
     const b = (label, onClick, extra) => React.createElement('button', { key: label, onClick,
       style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.muted, ...(extra || {}) } }, label);
+    // At the top of the screen, so a phone keyboard does not cover it.
     return React.createElement('div', { onClick: () => setNoteEdit(null),
-      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 330, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
+      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 330, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain' } },
       React.createElement('div', { onClick: e => e.stopPropagation(),
-        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 380, maxHeight: '85vh', overflowY: 'auto' } },
+        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 380, maxHeight: '50vh', overflowY: 'auto', overscrollBehavior: 'contain' } },
         React.createElement('div', { lang: book.lang === 'zh' ? 'zh-Hans' : 'ja',
-          style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 84, overflow: 'hidden', marginBottom: 10 } },
+          style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 63, overflow: 'hidden', marginBottom: 10 } },
           ((paras && paras[noteEdit.i]) || '').replace(/^zh>\s?/, '')),
         React.createElement('textarea', { value: noteEdit.text, autoFocus: true, placeholder: 'Write a note…',
           onChange: e => setNoteEdit({ i: noteEdit.i, text: e.target.value }),
           style: { width: '100%', minHeight: 110, boxSizing: 'border-box', fontSize: 15, lineHeight: 1.5, color: C.ink, background: C.card,
-            border: `1px solid ${C.line}`, borderRadius: 8, padding: 10, outline: 'none', resize: 'vertical', fontFamily: 'inherit' } }),
+            border: `1px solid ${C.line}`, borderRadius: 8, padding: 10, outline: 'none', resize: 'vertical', fontFamily: 'inherit', display: 'block' } }),
         React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 10 } },
           b('Save', () => saveNote(noteEdit.i, noteEdit.text)),
           had && b('Delete', () => saveNote(noteEdit.i, ''), { color: C.wrong }),
@@ -5861,7 +5893,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           arrow(tlOpen[i], '»')),
         // Notes (when "Show annotations" is on): coloured when this paragraph has one.
         (book.showNotes && !notesOnly) && React.createElement('button', { onClick: () => setNoteEdit({ i, text: noteText }), title: noteText ? 'Open note' : 'Add a note',
-          style: { ...sideBtn, color: noteText ? C.gold : C.muted, opacity: noteText ? 1 : 0.6 } }, React.createElement(NoteIcon, { size: 17 }))),
+          style: { ...sideBtn, color: noteText ? C.gold : C.muted, opacity: noteText ? 1 : 0.6 } }, React.createElement(NoteIcon, { size: 17, written: !!noteText }))),
       below: (showOwn || showMtl || (notesOnly && noteText)) && React.createElement('div', { style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 50px 6px 0' } },
         showOwn && ((items && items.length > 0)
           // Edit mode: every translation paragraph is its own row with its own moves.
@@ -5922,6 +5954,33 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   }, [paras, ch]);
   // The notes list shows only the paragraphs that have a note; shown[k] is the real paragraph of block k.
   const shown = React.useMemo(() => notesOnly ? (paras || []).map((p, i) => i).filter(i => bookNoteText(notes, i)) : null, [notesOnly, paras, notes]);
+  // Scrolling up a little brings in two bars (Back / Edit, and Previous / Next); scrolling
+  // down, or reaching the top where the real ones are, puts them away again.
+  const [bars, setBars] = React.useState(false);
+  const rootRef = React.useRef(null);
+  const [barBox, setBarBox] = React.useState(null);
+  React.useEffect(() => {
+    if (!paras || notesOnly || editing) { setBars(false); return; }
+    let lastY = window.scrollY, ready = false;
+    const t = setTimeout(() => { ready = true; lastY = window.scrollY; }, 1300);   // not while the page jumps to your place
+    const onScroll = () => {
+      const y = window.scrollY, d = y - lastY;
+      if (Math.abs(d) < 6) return;
+      lastY = y;
+      if (!ready) return;
+      if (d < 0 && y > 160) {
+        if (rootRef.current) { const r = rootRef.current.getBoundingClientRect(); setBarBox({ left: r.left, width: r.width }); }
+        setBars(true);
+      } else setBars(false);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => { clearTimeout(t); window.removeEventListener('scroll', onScroll); };
+  }, [paras, notesOnly, editing]);
+  React.useEffect(() => {
+    if (!bars) return;
+    document.body.classList.add('chapbar-on');
+    return () => document.body.classList.remove('chapbar-on');
+  }, [bars]);
   const text = React.useMemo(() => (shown ? shown.map(i => paras[i]) : (paras || [])).map(p => (book.lang === 'zh' ? 'zh>' : '') + p).join('\n\n'), [paras, book.lang, shown]);
   const blocks = React.useMemo(() => toParas(text), [text]);
   const realIdx = (k) => (shown ? shown[k] : k);
@@ -5972,7 +6031,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     navBtn('Previous', ch > 0 ? ch - 1 : null),
     React.createElement('div', { style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
     navBtn('Next', ch < book.chapters.length - 1 ? ch + 1 : null));
-  const reader = paras && React.createElement(ProcessedText, { ...readerProps, paras: blocks, showContents: true, gap: 14,
+  const reader = paras && React.createElement(ProcessedText, { ...readerProps, paras: blocks, showContents: true, gap: 14, barZ: notesOnly ? 120 : undefined,
     blockExtra: (k, blk) => blockExtra(realIdx(k), blk),
     sentenceFor: (k) => {
       const i = realIdx(k);
@@ -5983,12 +6042,23 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     } });
   // The notes list for this chapter, opened from the book page: the paragraphs that
   // have a note, each with its translation arrows as in the chapter and its note under it.
+  if (notesOnly && embedded) {
+    // One chapter's part of the "all notes" list: a heading, then its annotated paragraphs.
+    const n = shown ? shown.length : 0;
+    if (paras === null || (paras && !n)) return null;
+    return React.createElement('div', { style: { marginBottom: 14 } },
+      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10, margin: '0 2px 6px', fontSize: 12, color: C.muted } },
+        React.createElement('span', { style: { fontWeight: 700, color: C.ink, fontSize: 13, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${ch + 1} · ${book.chapters[ch]}`),
+        React.createElement('span', { style: { flexShrink: 0 } }, paras ? `${n} note${n === 1 ? '' : 's'}` : 'Loading…')),
+      paras && React.createElement('div', { ref: boxRef }, reader),
+      noteBox);
+  }
   if (notesOnly) {
     const n = shown ? shown.length : 0;
     return React.createElement('div', { onClick: onClose,
       style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' } },
       React.createElement('div', { onClick: e => e.stopPropagation(),
-        style: { background: C.paper, borderRadius: '16px 16px 0 0', padding: '20px 20px 28px', width: '100%', maxWidth: 480, maxHeight: '85vh', overflowY: 'auto', boxSizing: 'border-box' } },
+        style: { background: C.paper, borderRadius: '16px 16px 0 0', padding: '20px 20px 28px', width: '100%', maxWidth: 480, maxHeight: '85vh', overflowY: 'auto', boxSizing: 'border-box', overscrollBehavior: 'contain' } },
         React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 12 } },
           React.createElement('div', { style: { fontSize: 15, fontWeight: 700, color: C.ink, minWidth: 0 } },
             book.chapters[ch],
@@ -5999,7 +6069,24 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           : React.createElement('div', { ref: boxRef }, reader)),
       noteBox);
   }
-  return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+  const barInner = (children) => React.createElement('div', { style: { boxSizing: 'border-box', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+    marginLeft: barBox ? barBox.left : 0, width: barBox ? barBox.width : '100%' } }, children);
+  const chapBars = (paras && !editing) && [
+    React.createElement('div', { key: 'top', className: 'chapbar top', 'aria-hidden': !bars,
+      style: { background: C.paper, borderBottom: `1px solid ${C.line}`, padding: '12px 0', transform: bars ? 'none' : 'translateY(-110%)', opacity: bars ? 1 : 0, pointerEvents: bars ? 'auto' : 'none' } },
+      barInner([
+        React.createElement('button', { key: 'b', onClick: onBack, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back'),
+        React.createElement('div', { key: 't', style: { flex: 1, minWidth: 0, textAlign: 'center', fontSize: 12, color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, book.chapters[ch]),
+        React.createElement('button', { key: 'e', onClick: toggleEditing, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit')])),
+    React.createElement('div', { key: 'bottom', className: 'chapbar bottom', 'aria-hidden': !bars,
+      style: { background: C.paper, borderTop: `1px solid ${C.line}`, padding: '8px 0', transform: bars ? 'none' : 'translateY(110%)', opacity: bars ? 1 : 0, pointerEvents: bars ? 'auto' : 'none' } },
+      barInner([
+        React.createElement(React.Fragment, { key: 'p' }, navBtn('Previous', ch > 0 ? ch - 1 : null)),
+        React.createElement('div', { key: 'n', style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
+        React.createElement(React.Fragment, { key: 'x' }, navBtn('Next', ch < book.chapters.length - 1 ? ch + 1 : null))]))
+  ];
+  return React.createElement('div', { ref: rootRef, style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+    chapBars,
     // Reading: Back on the left, Edit on the right. Edit mode: bordered buttons in
     // the middle (Done takes you back to reading), like Update / Cancel on a saved text.
     editing
@@ -6260,6 +6347,20 @@ function BooksMode({ switchEl, readerProps }) {
     bookMtlCoverage(b).then(r => { if (alive) setMtlCov({ id: b.id, done: r.done, total: r.total }); });
     return () => { alive = false; };
   }, [editOpen, nav.bookId, jobOn]);
+  // A book whose every paragraph has a machine translation is marked as such (shown as
+  // "English (MTL)" in its details and "MTL" on its cover). Checked when its page opens
+  // and when a whole-book translation ends. Only ever switched on: text is never un-translated.
+  React.useEffect(() => {
+    if (jobOn) return;
+    const ids = [nav.view === 'book' ? nav.bookId : null, _bookMtl.job ? _bookMtl.job.bookId : null].filter((x, k, a) => x && a.indexOf(x) === k);
+    let alive = true;
+    ids.forEach(id => {
+      const b = booksRef.current.find(x => x.id === id);
+      if (!b || b.mtlFull) return;
+      bookMtlCoverage(b, true).then(r => { if (alive && !r.missing && r.total > 0 && r.done >= r.total) patchBook(id, { mtlFull: true }); });
+    });
+    return () => { alive = false; };
+  }, [nav.view, nav.bookId, jobOn]);
   const openBookEdit = (book) => { setError(''); setBookEdit({ title: book.title || '', author: book.author || '', cover: null }); };
   const pickCover = async (file) => {
     if (!file) return;
@@ -6343,6 +6444,8 @@ function BooksMode({ switchEl, readerProps }) {
     setBusy('');
   };
   const [notesFor, setNotesFor] = useState(null);   // chapter whose notes list is open on the book page
+  const [listOpen, setListOpen] = useState(null);   // 'notes' (every note in the book) | 'marks' (bookmarked chapters)
+  useEffect(() => { if (!listOpen) return; scrollLock(true); return () => scrollLock(false); }, [listOpen]);
   // Export (Edit book): the English-only export needs every paragraph machine-translated.
   const [mtlCov, setMtlCov] = useState(null);       // { id, done, total } for the book being edited
   const [exporting, setExporting] = useState('');
@@ -6436,7 +6539,17 @@ function BooksMode({ switchEl, readerProps }) {
           React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 6 } },
             `${book.chapters.length} chapter${book.chapters.length === 1 ? '' : 's'}`),
           React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 4 } },
-            `${book.lang === 'zh' ? '中文' : '日本語'}${book.tr ? ', English' : ''}`)
+            `${book.lang === 'zh' ? '中文' : '日本語'}${book.tr ? ', English' : ''}${book.mtlFull ? ', English (MTL)' : ''}`),
+          // Every note in the book, and every bookmarked chapter.
+          (() => {
+            const nNotes = Object.values(book.notes || {}).reduce((a, n) => a + (n > 0 ? n : 0), 0), nMarks = (book.marks || []).filter(c => c < book.chapters.length).length;
+            if (!nNotes && !nMarks) return null;
+            const ib = (key, title, icon, n, onClick) => React.createElement('button', { key, title, onClick,
+              style: { background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0', color: C.gold, fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 } }, icon, n);
+            return React.createElement('div', { style: { display: 'flex', gap: 16, marginTop: 8 } },
+              nNotes > 0 && ib('n', 'All notes', React.createElement(NoteIcon, { size: 16, written: true }), nNotes, () => setListOpen('notes')),
+              nMarks > 0 && ib('m', 'Bookmarks', React.createElement(BookmarkIcon, { size: 14 }), nMarks, () => setListOpen('marks')));
+          })()
         )
       ),
       book.unsynced && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } },
@@ -6457,9 +6570,38 @@ function BooksMode({ switchEl, readerProps }) {
             // Notes in this chapter: tap for the list.
             (book.notes && book.notes[i] > 0) && React.createElement('button', { onClick: (e) => { e.stopPropagation(); setNotesFor(i); }, title: 'Notes in this chapter',
               style: { background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0 2px 8px', color: C.gold, fontSize: 12, fontWeight: 600,
-                display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 } }, React.createElement(NoteIcon, { size: 16 }), book.notes[i]));
+                display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 } }, React.createElement(NoteIcon, { size: 16, written: true }), book.notes[i]));
         })
       ),
+      listOpen && (() => {
+        const close = () => setListOpen(null);
+        const noteChs = Object.keys(book.notes || {}).map(Number).filter(c => c < book.chapters.length && book.notes[c] > 0).sort((a, b) => a - b);
+        const marks = (book.marks || []).filter(c => c < book.chapters.length);
+        const total = noteChs.reduce((a, c) => a + book.notes[c], 0);
+        const isNotes = listOpen === 'notes';
+        return React.createElement('div', { onClick: close,
+          style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' } },
+          React.createElement('div', { onClick: e => e.stopPropagation(),
+            style: { background: C.paper, borderRadius: '16px 16px 0 0', padding: '20px 20px 28px', width: '100%', maxWidth: 480, maxHeight: '85vh', overflowY: 'auto', boxSizing: 'border-box', overscrollBehavior: 'contain' } },
+            React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 12 } },
+              React.createElement('div', { style: { fontSize: 15, fontWeight: 700, color: C.ink } },
+                isNotes ? `${total} note${total === 1 ? '' : 's'}` : `${marks.length} bookmark${marks.length === 1 ? '' : 's'}`),
+              React.createElement('button', { onClick: close, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted, padding: 0, lineHeight: 1 } }, '✕')),
+            isNotes
+              ? (noteChs.length
+                  ? noteChs.map(c => React.createElement(BookChapter, { key: 'all:' + book.id + ':' + c, notesOnly: true, embedded: true, book, ch: c, readerProps,
+                      onPatch: (patch) => patchBook(book.id, patch),
+                      onGoPara: (para) => { setListOpen(null); setPos(book.id, c, para); setNav({ view: 'chapter', bookId: book.id, ch: c }); },
+                      onClose: close, onBack: () => {}, onGo: () => {}, onPos: () => {}, onOrganise: () => {} }))
+                  : React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: 20, fontSize: 13 } }, 'No notes in this book.'))
+              : React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                  marks.length ? marks.map(c => React.createElement('div', { key: c, onClick: () => { setListOpen(null); openChapter(book, c, !!(last && last.ch === c)); },
+                    style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 8, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
+                    React.createElement('div', { style: { fontSize: 11, color: C.muted, minWidth: 20 } }, c + 1),
+                    React.createElement('div', { style: { flex: 1, minWidth: 0, fontSize: 14, color: C.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, book.chapters[c]),
+                    React.createElement('span', { style: { color: C.gold, display: 'inline-flex' } }, React.createElement(BookmarkIcon, { size: 14 }))))
+                  : React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: 20, fontSize: 13 } }, 'No bookmarks.'))));
+      })(),
       (notesFor != null && notesFor < book.chapters.length) && React.createElement(BookChapter, { key: 'notes:' + book.id + ':' + notesFor, notesOnly: true,
         book, ch: notesFor, readerProps, onClose: () => setNotesFor(null),
         onPatch: (patch) => patchBook(book.id, patch),
@@ -6489,7 +6631,8 @@ function BooksMode({ switchEl, readerProps }) {
               return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, minWidth: 0 } },
                 React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: -2 } }, 'English translation'),
                 book.tr
-                  ? React.createElement('div', { style: { fontSize: 13, color: C.muted } }, `Added (${book.tr.titles.length} chapters)`)
+                  ? React.createElement('button', { onClick: () => !busy && removeTranslation(book), title: `Uploaded translation: ${book.tr.titles.length} chapters`,
+                      style: { ...small, color: C.wrong, borderColor: C.wrong } }, 'Remove TL')
                   : React.createElement('button', { onClick: () => !busy && trFileRef.current && trFileRef.current.click(), style: small }, 'Add EPUB'),
                 (mine && running)
                   ? React.createElement('button', { onClick: () => bookMtlStop(), style: { ...small, color: C.wrong, borderColor: C.wrong } }, 'Stop')
@@ -6543,7 +6686,7 @@ function BooksMode({ switchEl, readerProps }) {
           books.map(b => React.createElement('div', { key: b.id, onClick: () => setNav({ view: 'book', bookId: b.id, ch: 0 }),
             style: { cursor: 'pointer', minWidth: 0 } },
             React.createElement(BookCover, { src: covers[bookCoverKeyOf(b)], title: b.title,
-              tags: [b.last ? `CH${b.last.ch + 1}` : null, b.lang === 'zh' ? 'CN' : 'JPN', b.tr ? 'EN' : null].filter(Boolean) }),
+              tags: [b.last ? `CH${b.last.ch + 1}` : null, b.lang === 'zh' ? 'CN' : 'JPN', b.tr ? 'EN' : null, b.mtlFull ? 'MTL' : null].filter(Boolean) }),
             React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginTop: 6, lineHeight: 1.35,
               display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } }, b.title)
           )),
