@@ -57,6 +57,9 @@
   /* Book chapter: Back / Edit and Previous / Next bars that appear when you scroll up. */
   .chapbar { position: fixed; left: 0; right: 0; z-index: 55; transition: transform .18s ease, opacity .18s ease; }
   .chapbar.top { top: 0; }
+  /* A row of three: the two ends take equal room, so the middle one is exactly centred. */
+  .mid3 > :first-child { justify-self: start; }
+  .mid3 > :last-child { justify-self: end; }
   .chapbar.bottom { bottom: 0; }
   @media (hover: none) { body.furibar-on .chapbar.bottom { bottom: 48px; } } /* sits on top of the hold bar */
   body.chapbar-on .backtotop { bottom: 70px; }
@@ -6140,6 +6143,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   };
   const noteBox = noteEdit && (() => {
     const had = !!bookNoteText(notes, noteEdit.i);
+    const viewing = had && !noteEdit.edit;
     const b = (label, onClick, extra) => React.createElement('button', { key: label, onClick,
       style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.muted, ...(extra || {}) } }, label);
     // At the top of the screen, so a phone keyboard does not cover it.
@@ -6150,13 +6154,21 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
         React.createElement('div', { lang: book.lang === 'zh' ? 'zh-Hans' : 'ja',
           style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 63, overflow: 'hidden', marginBottom: 10 } },
           ((paras && paras[noteEdit.i]) || '').replace(/^zh>\s?/, '')),
-        React.createElement('textarea', { value: noteEdit.text, autoFocus: true, placeholder: 'Write a note…',
-          onChange: e => setNoteEdit({ i: noteEdit.i, text: e.target.value }),
+        // A note that exists opens to be read; "Edit" (quiet, like Skip in Study) turns it
+        // into the box with Save, Delete and Cancel. A new note starts in the box as before.
+        viewing ? React.createElement('div', { style: { fontSize: 15, lineHeight: 1.5, color: C.ink, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, noteEdit.text)
+        : React.createElement('textarea', { value: noteEdit.text, autoFocus: true, placeholder: 'Write a note…',
+          onChange: e => setNoteEdit({ ...noteEdit, text: e.target.value }),
           style: { width: '100%', minHeight: 110, boxSizing: 'border-box', fontSize: 15, lineHeight: 1.5, color: C.ink, background: C.card,
             border: `1px solid ${C.line}`, borderRadius: 8, padding: 10, outline: 'none', resize: 'vertical', fontFamily: 'inherit', display: 'block' } }),
-        React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 10 } },
+        viewing ? React.createElement('div', { onClick: () => setNoteEdit({ ...noteEdit, edit: true }),
+            style: { textAlign: 'center', marginTop: 12, fontSize: 13, color: C.muted, cursor: 'pointer' } }, 'Edit')
+        : had ? React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 10, justifyContent: 'center' } },
+            b('Save', () => saveNote(noteEdit.i, noteEdit.text)),
+            b('Delete', () => saveNote(noteEdit.i, ''), { color: C.wrong }),
+            b('Cancel', () => setNoteEdit(null)))
+        : React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 10 } },
           b('Save', () => saveNote(noteEdit.i, noteEdit.text)),
-          had && b('Delete', () => saveNote(noteEdit.i, ''), { color: C.wrong }),
           React.createElement('div', { style: { flex: 1 } }),
           b('Cancel', () => setNoteEdit(null)))));
   })();
@@ -6379,7 +6391,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           style: { marginTop: (showOwn || showMtl) ? 8 : 0, background: C.paperDark, color: C.ink, borderRadius: 8, padding: '8px 10px', cursor: 'pointer', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', textAlign: 'left', hyphens: 'manual', WebkitHyphens: 'manual' } },
           noteText,
           noteOpen === i && React.createElement('div', { style: { marginTop: 6, display: 'flex', gap: 14 } },
-            React.createElement('button', { onClick: (e) => { e.stopPropagation(); setNoteEdit({ i, text: noteText }); }, style: { ...tinyLink, color: C.accent, fontSize: 12 } }, 'Edit'),
+            React.createElement('button', { onClick: (e) => { e.stopPropagation(); setNoteEdit({ i, text: noteText, edit: true }); }, style: { ...tinyLink, color: C.accent, fontSize: 12 } }, 'Edit'),
             React.createElement('button', { onClick: (e) => { e.stopPropagation(); onGoPara && onGoPara(i); }, style: { ...tinyLink, color: C.accent, fontSize: 12 } }, 'Go to paragraph'))))
     };
   };
@@ -6531,7 +6543,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const navBtn = (label, to) => React.createElement('button', { onClick: () => to != null && onGo(to), disabled: to == null,
     style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '8px 14px', fontSize: 13,
       cursor: to == null ? 'default' : 'pointer', color: to == null ? C.line : C.ink } }, label);
-  const nav = React.createElement('div', { className: 'chap-nav', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
+  const nav = React.createElement('div', { className: 'chap-nav mid3', style: { display: 'grid', gridTemplateColumns: '1fr minmax(0, auto) 1fr', alignItems: 'center', gap: 8 } },
     navBtn('Previous', ch > 0 ? ch - 1 : null),
     React.createElement('div', { style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
     navBtn('Next', ch < book.chapters.length - 1 ? ch + 1 : null));
@@ -6573,7 +6585,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           : React.createElement('div', { ref: boxRef }, reader)),
       noteBox);
   }
-  const barInner = (children) => React.createElement('div', { style: { boxSizing: 'border-box', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+  const barInner = (children) => React.createElement('div', { className: 'mid3', style: { boxSizing: 'border-box', display: 'grid', gridTemplateColumns: '1fr minmax(0, auto) 1fr', alignItems: 'center', gap: 8,
     marginLeft: barBox ? barBox.left : 0, width: barBox ? barBox.width : '100%' } }, children);
   const chapBars = (paras && !editing) && [
     React.createElement('div', { key: 'top', className: 'chapbar top', 'aria-hidden': !bars,
