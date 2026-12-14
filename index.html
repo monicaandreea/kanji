@@ -43,6 +43,8 @@
   html { scrollbar-gutter: stable; }
   /* Word panel on a wide screen: no right-hand column when there is nothing to put in it. */
   .wp-right:empty { display: none; }
+  /* While that panel is open, what is pinned to the bottom of the screen sits just above it. */
+  body.wp-open .chapbar.bottom, body.wp-open .backtotop, body.wp-open .furibar { margin-bottom: var(--wp-room, 0px); }
   .backtotop { bottom: 18px; }
   @media (hover: none) { body.furibar-on .backtotop { bottom: 72px; } } /* lift star above the bar */
   /* Book chapter: Back / Edit and Previous / Next bars that appear when you scroll up. */
@@ -2013,8 +2015,13 @@ function useWidePanelRoom(ref, on) {
   React.useLayoutEffect(() => {
     if (!on || !ref.current) return;
     const prev = document.body.style.paddingBottom;
-    document.body.style.paddingBottom = Math.round(ref.current.getBoundingClientRect().height) + 'px';
-    return () => { document.body.style.paddingBottom = prev; };
+    const h = Math.round(ref.current.getBoundingClientRect().height) + 'px';
+    document.body.style.paddingBottom = h;
+    // Whatever is pinned to the bottom of the screen (the chapter's footer bar, the star, the
+    // hold bar) sits on top of the panel while it is open: see "wp-open" in the styles.
+    document.body.style.setProperty('--wp-room', h);
+    document.body.classList.add('wp-open');
+    return () => { document.body.style.paddingBottom = prev; document.body.style.removeProperty('--wp-room'); document.body.classList.remove('wp-open'); };
   });
 }
 const widePanelHead = () => ({ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 12, marginBottom: 12, borderBottom: `1px solid ${C.line}` });
