@@ -4390,6 +4390,31 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     const t = setTimeout(measure, 250);   // after the page's width change has settled
     return () => { window.removeEventListener('resize', measure); clearTimeout(t); };
   }, [!!blockExtra, !!sideUnder, !!wideRead, baseSize]);
+  // Buttons floated on a paragraph's last line start a little way down it, to be level with
+  // the characters. When the line is too full and they drop below it, that offset would only
+  // be an empty gap, so it is removed for those (and restored if they fit again later).
+  React.useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!blockExtra || !card) return;
+    let raf = 0;
+    const fix = () => {
+      raf = 0;
+      const info = [...card.querySelectorAll('.bk-tail')].map(t => {
+        let bottom = -Infinity;
+        try { const r = document.createRange(); r.setStart(t.parentNode, 0); r.setEndBefore(t); for (const q of r.getClientRects()) if (q.width > 0 && q.bottom > bottom) bottom = q.bottom; } catch (e) {}
+        return { t, top: t.getBoundingClientRect().top, bottom };
+      });
+      info.forEach(({ t, top, bottom }) => {
+        const want = (bottom > -Infinity && top >= bottom - 1) ? '0px' : (t.getAttribute('data-level') || 0) + 'px';
+        if (t.style.marginTop !== want) t.style.marginTop = want;
+      });
+    };
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(fix); };
+    fix();
+    const ro = (typeof ResizeObserver !== 'undefined') ? new ResizeObserver(schedule) : null;   // lines re-wrap (readings load, window resized)
+    if (ro) ro.observe(card);
+    return () => { if (ro) ro.disconnect(); if (raf) cancelAnimationFrame(raf); };
+  });
   // Several texts can be on screen at once (a list of notes from many chapters):
   // holding any one bar reveals the readings in all of them.
   React.useEffect(() => {
@@ -4512,7 +4537,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
         React.createElement('span', { style: { minWidth: 0, overflowWrap: 'anywhere', ...(tail ? { flex: 1, display: 'flow-root' } : {}) } }, inner, tail || null)
       );
     }
-    return React.createElement('div', { key, ref: headingRef, style: { overflowWrap: 'anywhere', ...(tail ? { display: 'flow-root' } : {}), ...((blockExtra && !isHeading) ? { textAlign: 'justify' } : {}), ...(headStyle || {}), ...(scrollMargin || {}) } }, inner, tail || null);
+    return React.createElement('div', { key, ref: headingRef, style: { overflowWrap: 'anywhere', ...(tail ? { display: 'flow-root' } : {}), ...(headStyle || {}), ...(scrollMargin || {}) } }, inner, tail || null);
   };
 
   return React.createElement(React.Fragment, null,
@@ -5913,7 +5938,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const mv = (j, label, op) => React.createElement('button', { key: op, onClick: () => moveEn(j, op), style: tinyLink }, label);
     const arrow = (open, glyph) => React.createElement('span', { style: { fontSize: 14, lineHeight: 1, display: 'inline-block', width: 12, textAlign: 'center',
       transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, glyph || '›');
-    const sideBtn = { height: 22, minWidth: out ? 26 : 30, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
+    const sideBtn = { height: 22, minWidth: 26, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
       display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 3 };
     // A line of text is 2.4 x the text size tall with the characters in its middle (readings
     // sit above them), so this is how far down a 22px button must start to be level with them.
@@ -5934,10 +5959,11 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
             style: { ...sideBtn, color: noteText ? C.gold : C.muted, opacity: noteText ? 1 : 0.6 } }, noteText ? React.createElement(NoteIcon, { size: 15, written: true }) : React.createElement(PlusIcon, { size: 15 }))
         ].filter(Boolean);
         if (!btns.length) return null;
-        return React.createElement('div', { style: out
-          ? { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, marginTop: level }
-          // Floated right inside the last line (see renderLine's tail).
-          : { float: 'right', display: 'flex', alignItems: 'center', gap: 6, lineHeight: 1, margin: `${level}px -4px 0 10px` } }, btns);
+        return React.createElement('div', out
+          ? { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, marginTop: level } }
+          // Floated right inside the last line (see renderLine's tail). Kept narrow, so it fits
+          // on that line as often as possible; ProcessedText closes the gap when it has to drop.
+          : { className: 'bk-tail', 'data-level': level, style: { float: 'right', display: 'flex', alignItems: 'center', gap: 4, lineHeight: 1, margin: `${level}px -4px 0 8px` } }, btns);
       })(),
       below: (showOwn || showMtl || (notesOnly && noteText)) && React.createElement('div', { lang: 'en', style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 0 6px 0', textAlign: 'justify', hyphens: 'auto', WebkitHyphens: 'auto' } },
         showOwn && ((items && items.length > 0)
