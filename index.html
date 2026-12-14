@@ -44,7 +44,14 @@
   /* Word panel on a wide screen: no right-hand column when there is nothing to put in it. */
   .wp-right:empty { display: none; }
   /* While that panel is open, what is pinned to the bottom of the screen sits just above it. */
-  body.wp-open .chapbar.bottom, body.wp-open .backtotop, body.wp-open .furibar { margin-bottom: var(--wp-room, 0px); }
+  body.wp-open .backtotop { margin-bottom: var(--wp-room, 0px); }
+  /* The chapter's footer bar (and the hold bar on touch screens) stay at the bottom: the panel sits on top of them. */
+  .wp-wide { transition: padding-bottom .18s ease; }
+  body.chapfoot-on .wp-wide { padding-bottom: var(--chapfoot-h, 51px) !important; }
+  @media (hover: none) {
+    body.furibar-on .wp-wide { padding-bottom: 48px !important; }
+    body.furibar-on.chapfoot-on .wp-wide { padding-bottom: calc(48px + var(--chapfoot-h, 51px)) !important; }
+  }
   .backtotop { bottom: 18px; }
   @media (hover: none) { body.furibar-on .backtotop { bottom: 72px; } } /* lift star above the bar */
   /* Book chapter: Back / Edit and Previous / Next bars that appear when you scroll up. */
@@ -2011,18 +2018,32 @@ const widePanelBox = (wide) => ({ marginLeft: wide.left, width: wide.width, maxW
   pointerEvents: 'auto', border: `1px solid ${C.line}`, borderBottom: 'none', boxShadow: '0 -4px 18px rgba(0,0,0,0.12)' });
 // While the panel is open the page gets that much extra room at the bottom, so the last
 // paragraphs can still be scrolled up above it.
+let _wpRoomOwners = 0;
 function useWidePanelRoom(ref, on) {
   React.useLayoutEffect(() => {
     if (!on || !ref.current) return;
-    const prev = document.body.style.paddingBottom;
-    const h = Math.round(ref.current.getBoundingClientRect().height) + 'px';
-    document.body.style.paddingBottom = h;
-    // Whatever is pinned to the bottom of the screen (the chapter's footer bar, the star, the
-    // hold bar) sits on top of the panel while it is open: see "wp-open" in the styles.
-    document.body.style.setProperty('--wp-room', h);
+    const el = ref.current;
+    // Set once and again only when the panel's height really changes. (Taking the room away
+    // and putting it back makes the page jump when you are at the end of the chapter.)
+    const set = () => {
+      const h = Math.round(el.getBoundingClientRect().height) + 'px';
+      if (document.body.style.paddingBottom === h) return;
+      document.body.style.paddingBottom = h;
+      // The star keeps clear of the panel: see "wp-open" in the styles.
+      document.body.style.setProperty('--wp-room', h);
+    };
+    _wpRoomOwners++;
+    set();
     document.body.classList.add('wp-open');
-    return () => { document.body.style.paddingBottom = prev; document.body.style.removeProperty('--wp-room'); document.body.classList.remove('wp-open'); };
-  });
+    const ro = window.ResizeObserver ? new ResizeObserver(set) : null;
+    if (ro) ro.observe(el);
+    return () => {
+      if (ro) ro.disconnect();
+      _wpRoomOwners--;
+      // Not straight away: when one panel replaces another the room stays as it is.
+      setTimeout(() => { if (_wpRoomOwners > 0) return; document.body.style.paddingBottom = ''; document.body.style.removeProperty('--wp-room'); document.body.classList.remove('wp-open'); }, 0);
+    };
+  }, [on]);
 }
 const widePanelHead = () => ({ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 12, marginBottom: 12, borderBottom: `1px solid ${C.line}` });
 const widePanelRight = () => ({ flex: 1, minWidth: 0, borderLeft: `1px solid ${C.line}`, paddingLeft: 20 });
@@ -2193,7 +2214,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
   ];
 
   return React.createElement('div', {
-    onClick: wide ? undefined : onClose,
+    onClick: wide ? undefined : onClose, className: wide ? 'wp-wide' : undefined,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 320,
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : {}) }},
     React.createElement('div', { ref: panelRef,
@@ -2490,7 +2511,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
     showTrad && React.createElement('span', { style: { fontSize: 13, color: C.muted, marginLeft: 10 } }, `trad. ${entry.trad}`));
   const zhCloseEl = React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕');
   return React.createElement('div', {
-    onClick: wide ? undefined : onClose,
+    onClick: wide ? undefined : onClose, className: wide ? 'wp-wide' : undefined,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340,
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : {}) } },
     React.createElement('div', { ref: panelRef,
@@ -6420,6 +6441,15 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const [bars, setBars] = React.useState(false);
   const rootRef = React.useRef(null);
   const [barBox, setBarBox] = React.useState(null);
+  const [footSeen, setFootSeen] = React.useState(false);
+  const footBarRef = React.useRef(null);
+  const footOn = bars && !footSeen;
+  React.useEffect(() => {
+    if (!footOn) return;
+    if (footBarRef.current) document.body.style.setProperty('--chapfoot-h', Math.round(footBarRef.current.getBoundingClientRect().height) + 'px');
+    document.body.classList.add('chapfoot-on');
+    return () => document.body.classList.remove('chapfoot-on');
+  }, [footOn]);
   React.useEffect(() => {
     if (!paras || notesOnly || editing) { setBars(false); return; }
     let lastY = window.scrollY, ready = false;
@@ -6432,16 +6462,21 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       if (d < 0 && y > 160) {
         if (rootRef.current) { const r = rootRef.current.getBoundingClientRect(); setBarBox({ left: r.left, width: r.width }); }
         setBars(true);
+        // At the end of the chapter its own Previous / Next row is already there to use, so no
+        // footer bar then (counting what an open word panel leaves visible).
+        const navs = rootRef.current ? rootRef.current.querySelectorAll('.chap-nav') : [], nv = navs.length ? navs[navs.length - 1].getBoundingClientRect() : null;
+        const room = parseInt(document.body.style.getPropertyValue('--wp-room'), 10) || 0;
+        setFootSeen(!!nv && nv.bottom > 0 && nv.top < window.innerHeight - room);
       } else setBars(false);
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => { clearTimeout(t); window.removeEventListener('scroll', onScroll); };
   }, [paras, notesOnly, editing]);
   React.useEffect(() => {
-    if (!bars) return;
+    if (!footOn) return;
     document.body.classList.add('chapbar-on');
     return () => document.body.classList.remove('chapbar-on');
-  }, [bars]);
+  }, [footOn]);
   const text = React.useMemo(() => (shown ? shown.map(i => paras[i]) : (paras || [])).map(p => (book.lang === 'zh' ? 'zh>' : '') + p).join('\n\n'), [paras, book.lang, shown]);
   const blocks = React.useMemo(() => toParas(text), [text]);
   const realIdx = (k) => (shown ? shown[k] : k);
@@ -6496,7 +6531,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const navBtn = (label, to) => React.createElement('button', { onClick: () => to != null && onGo(to), disabled: to == null,
     style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '8px 14px', fontSize: 13,
       cursor: to == null ? 'default' : 'pointer', color: to == null ? C.line : C.ink } }, label);
-  const nav = React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
+  const nav = React.createElement('div', { className: 'chap-nav', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
     navBtn('Previous', ch > 0 ? ch - 1 : null),
     React.createElement('div', { style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
     navBtn('Next', ch < book.chapters.length - 1 ? ch + 1 : null));
@@ -6547,8 +6582,8 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
         React.createElement('button', { key: 'b', onClick: onBack, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, whiteSpace: 'nowrap' } }, backLabel || '← Back'),
         React.createElement('div', { key: 't', style: { flex: 1, minWidth: 0, textAlign: 'center', fontSize: 12, color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, book.chapters[ch]),
         React.createElement('button', { key: 'e', onClick: toggleEditing, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit')])),
-    React.createElement('div', { key: 'bottom', className: 'chapbar bottom', 'aria-hidden': !bars,
-      style: { background: C.paper, borderTop: `1px solid ${C.line}`, padding: '8px 0', transform: bars ? 'none' : 'translateY(110%)', opacity: bars ? 1 : 0, pointerEvents: bars ? 'auto' : 'none' } },
+    React.createElement('div', { key: 'bottom', className: 'chapbar bottom', 'aria-hidden': !footOn, ref: footBarRef,
+      style: { background: C.paper, borderTop: `1px solid ${C.line}`, padding: '8px 0', transform: footOn ? 'none' : 'translateY(110%)', opacity: footOn ? 1 : 0, pointerEvents: footOn ? 'auto' : 'none' } },
       barInner([
         React.createElement(React.Fragment, { key: 'p' }, navBtn('Previous', ch > 0 ? ch - 1 : null)),
         React.createElement('div', { key: 'n', style: { fontSize: 12, color: C.muted } }, `${ch + 1} / ${book.chapters.length}`),
