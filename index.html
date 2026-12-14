@@ -41,6 +41,8 @@
   @media (hover: none) { .furibar { display: flex; } }
   /* Keep the scrollbar's strip reserved, so the page does not shift when a pop-up stops it scrolling. */
   html { scrollbar-gutter: stable; }
+  /* Word panel on a wide screen: no right-hand column when there is nothing to put in it. */
+  .wp-right:empty { display: none; }
   .backtotop { bottom: 18px; }
   @media (hover: none) { body.furibar-on .backtotop { bottom: 72px; } } /* lift star above the bar */
   /* Book chapter: Back / Edit and Previous / Next bars that appear when you scroll up. */
@@ -1998,6 +2000,13 @@ function MasterCheck({ item }) {
       color: mastered ? 'white' : C.correct, cursor: mastered ? 'default' : 'pointer' } }, '✓');
 }
 
+// The word popups as a panel along the bottom of a book's text on a wide screen
+// ("wide" = where the text is: { left, width }). Everywhere else they are the usual box.
+const widePanelOuter = { display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-start', padding: 0 };
+const widePanelBox = (wide) => ({ marginLeft: wide.left, width: wide.width, maxWidth: 'none', borderRadius: '14px 14px 0 0', maxHeight: '70vh', boxSizing: 'border-box' });
+const widePanelHead = () => ({ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 12, marginBottom: 12, borderBottom: `1px solid ${C.line}` });
+const widePanelRight = () => ({ flex: 1, minWidth: 0, borderLeft: `1px solid ${C.line}`, paddingLeft: 20 });
+
 function WordPopup({ token, onClose, onAdd, existing }) {
   React.useEffect(() => { scrollLock(true); return () => scrollLock(false); }, []);   // no scrolling behind the popup
   const [info, setInfo] = React.useState(undefined);
@@ -2072,47 +2081,10 @@ function WordPopup({ token, onClose, onAdd, existing }) {
     : loading ? 'Looking up…'
     : (allMeanings.length ? '+ Add to my words' : '+ Add anyway (no definition)');
 
-  return React.createElement('div', {
-    onClick: onClose,
-    style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 320,
-      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }},
-    React.createElement('div', {
-      onClick: e => e.stopPropagation(),
-      style: { background: C.paper, borderRadius: 14, padding: 22, width: '100%', maxWidth: 360,
-        maxHeight: '80vh', overflowY: 'auto' }},
-      kanjiView
-        ? React.createElement(React.Fragment, null,
-            React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
-              React.createElement('button', {
-                onClick: () => setKanjiView(null),
-                style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 13, padding: 0 }
-              }, `← back to ${lookup}`),
-              React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')
-            ),
-            React.createElement(KanjiInfoCard, { char: kanjiView }),
-            (() => {
-              const ws = (existing || []).filter(it => uniqueKanji(it.word).includes(kanjiView)).sort((a,b)=>compareReading(a,b));
-              return React.createElement(CharWordsList, { char: kanjiView, words: ws });
-            })()
-          )
-        : React.createElement(React.Fragment, null,
-      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 } },
-        React.createElement('div', null,
-          override && React.createElement('button', {
-            onClick: () => setOverride(null),
-            style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4 }
-          }, `← back to ${token.basic || token.surface}`),
-          // Opened from a Chinese word's popup: back to that word.
-          (!override && token.onBack) && React.createElement('button', {
-            onClick: token.onBack,
-            style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4, display: 'block' }
-          }, `← back to ${token.backLabel || ''}`.trim()),
-          React.createElement('div', { style: { fontSize: 30, fontWeight: 700, color: C.ink, lineHeight: 1.1 } },
-            React.createElement(TappableKanji, { text: lookup, onTapKanji: (ch) => setKanjiView(ch) })),
-          reading && reading !== lookup && React.createElement('div', { style: { fontSize: 14, color: C.muted, marginTop: 2 } }, reading)
-        ),
-        React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')
-      ),
+  // The parts of the popup. On a wide screen in a book they are laid out as a panel
+  // along the bottom (see widePanelBox); otherwise one under the other as always.
+  const wide = token.wide || null;
+  const sensesEl = React.createElement(React.Fragment, null,
       info === undefined && React.createElement('div', { style: { color: C.muted, fontSize: 13, padding: '10px 0' } }, 'Looking up…'),
       info === null && React.createElement('div', { style: { color: C.muted, fontSize: 13, padding: '10px 0' } }, 'No dictionary entry found.'),
       info && React.createElement('div', { style: { fontSize: 14, color: C.ink } },
@@ -2123,10 +2095,9 @@ function WordPopup({ token, onClose, onAdd, existing }) {
             React.createElement('div', null, `${i + 1}. ${(s.glosses || []).join('; ')}`)
           )
         )
-      ),
-
-      // More info (cross-refs, notes, alt forms) - collapsed by default
-      info && (() => {
+      )
+  );
+  const moreEl = info && (() => {
         const hasMore = (info.notes && info.notes.length) || (info.related && info.related.length)
           || (info.antonym && info.antonym.length) || (info.altForms && info.altForms.length);
         const zh = cedictData ? chineseFor(lookup, allMeanings) : null;
@@ -2165,10 +2136,8 @@ function WordPopup({ token, onClose, onAdd, existing }) {
             )
           )
         );
-      })(),
-
-      // Example sentences - collapsed by default (only if the file includes them)
-      info && info.examples && info.examples.length > 0 && React.createElement(Collapsible,
+      })();
+  const exEl = info && info.examples && info.examples.length > 0 && React.createElement(Collapsible,
         { key: 'ex', title: 'Example sentences', count: info.examples.length },
         info.examples.map((ex, i) =>
           React.createElement('div', { key: i, style: { marginBottom: 10, paddingBottom: 10,
@@ -2178,16 +2147,80 @@ function WordPopup({ token, onClose, onAdd, existing }) {
             ex.en && React.createElement('div', { style: { fontSize: 12, color: C.muted, marginTop: 4 } }, ex.en)
           )
         )
-      ),
-
-      React.createElement('div', { style: { display: 'flex', gap: 8, marginTop: 14 } },
+      );
+  const addEl = React.createElement('div', { style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
         React.createElement('button', {
           onClick: (alreadyHave || added || loading) ? undefined : doAdd,
           disabled: alreadyHave || added || loading,
-          style: { ...btn((alreadyHave || added || loading) ? C.line : C.accent, 'white'), flex: 1, minWidth: 0 }
+          style: { ...btn((alreadyHave || added || loading) ? C.line : C.accent, 'white'), flex: 1, minWidth: 0, ...(wide ? { flex: '0 0 auto', padding: '8px 14px', fontSize: 13 } : {}) }
         }, addLabel),
         React.createElement(MasterCheck, { item: (existing || []).find(w => w.word === lookup) })
-      )
+      );
+  const closeEl = React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕');
+  const backEls = [
+    override && React.createElement('button', { key: 'ov',
+      onClick: () => setOverride(null),
+      style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4 }
+    }, `← back to ${token.basic || token.surface}`),
+    // Opened from a Chinese word's popup: back to that word.
+    (!override && token.onBack) && React.createElement('button', { key: 'bk',
+      onClick: token.onBack,
+      style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4, display: 'block' }
+    }, `← back to ${token.backLabel || ''}`.trim())
+  ];
+
+  return React.createElement('div', {
+    onClick: onClose,
+    style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 320,
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : {}) }},
+    React.createElement('div', {
+      onClick: e => e.stopPropagation(),
+      style: { background: C.paper, borderRadius: 14, padding: 22, width: '100%', maxWidth: 360,
+        maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : {}) }},
+      kanjiView
+        ? React.createElement(React.Fragment, null,
+            React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+              React.createElement('button', {
+                onClick: () => setKanjiView(null),
+                style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 13, padding: 0 }
+              }, `← back to ${lookup}`),
+              React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')
+            ),
+            React.createElement(KanjiInfoCard, { char: kanjiView }),
+            (() => {
+              const ws = (existing || []).filter(it => uniqueKanji(it.word).includes(kanjiView)).sort((a,b)=>compareReading(a,b));
+              return React.createElement(CharWordsList, { char: kanjiView, words: ws });
+            })()
+          )
+        : wide ? React.createElement(React.Fragment, null,
+            // Strip across the top: the word, its reading, the add button and the close.
+            React.createElement('div', { style: widePanelHead() },
+              React.createElement('div', { style: { minWidth: 0 } },
+                backEls,
+                React.createElement('div', { style: { display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' } },
+                  React.createElement('div', { style: { fontSize: 30, fontWeight: 700, color: C.ink, lineHeight: 1.1 } },
+                    React.createElement(TappableKanji, { text: lookup, onTapKanji: (ch) => setKanjiView(ch) })),
+                  reading && reading !== lookup && React.createElement('div', { style: { fontSize: 14, color: C.muted } }, reading))),
+              React.createElement('div', { style: { flex: 1 } }),
+              addEl, closeEl),
+            // Meanings on the left; more info and example sentences on the right.
+            React.createElement('div', { style: { display: 'flex', gap: 20, alignItems: 'flex-start' } },
+              React.createElement('div', { style: { flex: 1, minWidth: 0 } }, sensesEl),
+              (moreEl || exEl) ? React.createElement('div', { className: 'wp-right', style: widePanelRight() }, moreEl, exEl) : null))
+        : React.createElement(React.Fragment, null,
+      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 } },
+        React.createElement('div', null,
+          backEls,
+          React.createElement('div', { style: { fontSize: 30, fontWeight: 700, color: C.ink, lineHeight: 1.1 } },
+            React.createElement(TappableKanji, { text: lookup, onTapKanji: (ch) => setKanjiView(ch) })),
+          reading && reading !== lookup && React.createElement('div', { style: { fontSize: 14, color: C.muted, marginTop: 2 } }, reading)
+        ),
+        closeEl
+      ),
+      sensesEl,
+      moreEl,
+      exEl,
+      addEl
         )
     )
   );
@@ -2381,7 +2414,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
 
 // Popup for a Chinese word tapped in a text or the dictionary: reading + meaning,
 // the Japanese side of the same characters, and an Add-to-words button.
-function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa }) {
+function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wide }) {
   const [added, setAdded] = React.useState(false);
   const isOpen = !!entry;
   React.useEffect(() => { if (!isOpen) return; scrollLock(true); return () => scrollLock(false); }, [isOpen]);   // no scrolling behind the popup
@@ -2400,13 +2433,43 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa }) {
       setCharView(ch);
     })();
   };
+  // The parts of the popup (see WordPopup: a bottom panel on a wide screen in a book).
+  const zhLabelEl = (top) => React.createElement('div', { style: { fontSize: 11, color: C.accent, letterSpacing: 1, marginTop: top, marginBottom: 4 } }, 'CHINESE');
+  const zhDefsEl = (entry.readings && entry.readings.length)
+        // Every meaning of every reading. Each reading gets its pinyin only when there are several.
+        ? entry.readings.map((r, k) => React.createElement('div', { key: k,
+            style: k ? { borderTop: `1px solid ${C.line}`, marginTop: 8, paddingTop: 8 } : null },
+            entry.readings.length > 1 && React.createElement('div', { style: { fontSize: 14, color: C.accent, fontWeight: 600, marginBottom: 2 } }, r[0]),
+            React.createElement('div', { style: { fontSize: 15, color: C.ink, lineHeight: 1.6 } }, (r[1] || []).join('; '))))
+        : (entry.defs && entry.defs.length)
+        ? React.createElement('div', { style: { fontSize: 15, color: C.ink, lineHeight: 1.6 } }, entry.defs.join('; '))
+        : React.createElement('div', { style: { fontSize: 14, color: C.muted, fontStyle: 'italic' } }, 'No dictionary entry found.');
+  const zhAddEl = (() => {
+        if (!_zhSave || !entry.pinyin || !(entry.defs && entry.defs.length)) return null;
+        // Same button and labels as adding a Japanese word from a text.
+        const alreadyHave = _zhSave.has(entry.simp) && !added;
+        const label = alreadyHave ? 'Already in your words' : added ? '✓ Added' : '+ Add to my words';
+        return React.createElement('div', { style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
+          React.createElement('button', {
+            onClick: (alreadyHave || added) ? undefined : () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs, src: entry.src || null }); setAdded(true); },
+            disabled: alreadyHave || added,
+            style: { ...btn((alreadyHave || added) ? C.line : C.accent, 'white'), flex: 1, minWidth: 0, ...(wide ? { flex: '0 0 auto', padding: '8px 14px', fontSize: 13 } : {}) } },
+            label),
+          React.createElement(MasterCheck, { item: (_zhSave.list || []).find(x => x.word === entry.simp) })
+        );
+      })();
+  const zhTitleEl = React.createElement('div', null,
+    React.createElement(TappableKanji, { text: entry.simp, onTapKanji: openChar, style: { fontSize: 30, fontWeight: 700, color: C.ink } }),
+    React.createElement('span', { style: { fontSize: 16, color: C.accent, fontWeight: 600, marginLeft: 10 } }, entry.pinyin),
+    showTrad && React.createElement('span', { style: { fontSize: 13, color: C.muted, marginLeft: 10 } }, `trad. ${entry.trad}`));
+  const zhCloseEl = React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕');
   return React.createElement('div', {
     onClick: onClose,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340,
-      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : {}) } },
     React.createElement('div', {
       onClick: e => e.stopPropagation(),
-      style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto' } },
+      style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : {}) } },
       charView ? React.createElement(React.Fragment, null,
         React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
           React.createElement('button', { onClick: () => setCharView(null),
@@ -2415,40 +2478,22 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa }) {
         React.createElement(KanjiInfoCard, { char: charView }),
         React.createElement(CharWordsList, { char: charView,
           words: (_jaItems || []).filter(it => uniqueKanji(it.word).includes(charView)).sort((a, b) => compareReading(a, b)) })
+      ) : wide ? React.createElement(React.Fragment, null,
+        // Strip across the top: the word, the add button and the close.
+        React.createElement('div', { style: widePanelHead() }, zhTitleEl, React.createElement('div', { style: { flex: 1 } }), zhAddEl, zhCloseEl),
+        // The Chinese entry on the left, everything Japanese on the right.
+        React.createElement('div', { style: { display: 'flex', gap: 20, alignItems: 'flex-start' } },
+          React.createElement('div', { style: { flex: 1, minWidth: 0 } }, zhLabelEl(0), zhDefsEl),
+          React.createElement('div', { className: 'wp-right', style: widePanelRight() },
+            React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, onTapJa, onTapChar: setCharView })))
       ) : React.createElement(React.Fragment, null,
       React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' } },
-        React.createElement('div', null,
-          React.createElement(TappableKanji, { text: entry.simp, onTapKanji: openChar, style: { fontSize: 30, fontWeight: 700, color: C.ink } }),
-          React.createElement('span', { style: { fontSize: 16, color: C.accent, fontWeight: 600, marginLeft: 10 } }, entry.pinyin),
-          showTrad && React.createElement('span', { style: { fontSize: 13, color: C.muted, marginLeft: 10 } }, `trad. ${entry.trad}`)
-        ),
-        React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')
+        zhTitleEl,
+        zhCloseEl
       ),
-      React.createElement('div', { style: { fontSize: 11, color: C.accent, letterSpacing: 1, marginTop: 10, marginBottom: 4 } }, 'CHINESE'),
-      (entry.readings && entry.readings.length)
-        // Every meaning of every reading. Each reading gets its pinyin only when there are several.
-        ? entry.readings.map((r, k) => React.createElement('div', { key: k,
-            style: k ? { borderTop: `1px solid ${C.line}`, marginTop: 8, paddingTop: 8 } : null },
-            entry.readings.length > 1 && React.createElement('div', { style: { fontSize: 14, color: C.accent, fontWeight: 600, marginBottom: 2 } }, r[0]),
-            React.createElement('div', { style: { fontSize: 15, color: C.ink, lineHeight: 1.6 } }, (r[1] || []).join('; '))))
-        : (entry.defs && entry.defs.length)
-        ? React.createElement('div', { style: { fontSize: 15, color: C.ink, lineHeight: 1.6 } }, entry.defs.join('; '))
-        : React.createElement('div', { style: { fontSize: 14, color: C.muted, fontStyle: 'italic' } }, 'No dictionary entry found.'),
-      // Add-to-words: save this Chinese word to the user's 中文 list (if available).
-      (() => {
-        if (!_zhSave || !entry.pinyin || !(entry.defs && entry.defs.length)) return null;
-        // Same button and labels as adding a Japanese word from a text.
-        const alreadyHave = _zhSave.has(entry.simp) && !added;
-        const label = alreadyHave ? 'Already in your words' : added ? '✓ Added' : '+ Add to my words';
-        return React.createElement('div', { style: { display: 'flex', gap: 8, marginTop: 14 } },
-          React.createElement('button', {
-            onClick: (alreadyHave || added) ? undefined : () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs, src: entry.src || null }); setAdded(true); },
-            disabled: alreadyHave || added,
-            style: { ...btn((alreadyHave || added) ? C.line : C.accent, 'white'), flex: 1, minWidth: 0 } },
-            label),
-          React.createElement(MasterCheck, { item: (_zhSave.list || []).find(x => x.word === entry.simp) })
-        );
-      })(),
+      zhLabelEl(10),
+      zhDefsEl,
+      zhAddEl,
       React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, divider: true, onTapJa, onTapChar: setCharView })
       )
     )
@@ -4512,6 +4557,13 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     const t = setTimeout(measure, 250);   // after the page's width change has settled
     return () => { window.removeEventListener('resize', measure); clearTimeout(t); };
   }, [!!blockExtra, !!sideUnder, !!wideRead, baseSize]);
+  // On a wide screen (the paragraph buttons sit beside the text) a tapped word opens as a
+  // panel along the bottom, as wide as the text: this is where the text is.
+  const wideBox = () => {
+    if (!blockExtra || !sideOut || !cardRef.current) return null;
+    const r = cardRef.current.getBoundingClientRect();
+    return r.width >= 520 ? { left: Math.round(r.left), width: Math.round(r.width) } : null;
+  };
   // Buttons floated on a paragraph's last line start a little way down it, to be level with
   // the characters. When the line is too full and they drop below it, that offset would only
   // be an empty gap, so it is removed for those (and restored if they fit again later).
@@ -4608,7 +4660,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     // translation), so saving the word can keep it as an example sentence.
     const blkIdx = parseInt(key, 10);
     const tapZh = sentenceFor ? (e) => { const src = sentenceFor(blkIdx); setZhEntry(src ? { ...e, src } : e); } : setZhEntry;
-    const tapJa = (sentenceFor && onTapWord) ? (t) => { const src = sentenceFor(blkIdx); onTapWord(src ? { ...t, src } : t); } : onTapWord;
+    const tapJa = (sentenceFor && onTapWord) ? (t) => { const src = sentenceFor(blkIdx), wide = wideBox(); onTapWord((src || wide) ? { ...t, ...(src ? { src } : {}), ...(wide ? { wide } : {}) } : t); } : onTapWord;
     let line = rawLine;
     // Horizontal rule: a line of three or more dashes.
     if (/^-{3,}$/.test(line.trim())) {
@@ -4722,9 +4774,9 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       React.createElement('span', { style: { fontSize: 14, color: furiHeld ? '#fff' : C.gold } }, barIcon),
       React.createElement('span', null, 'Hold to show ' + barLabel)
     ),
-    zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict,
+    zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict, wide: wideBox(),
       // The Japanese word's own screen replaces this one.
-      onTapJa: onTapWord ? (t) => { const e = zhEntry; setZhEntry(null); onTapWord({ ...t, backLabel: e.simp, onBack: () => { onTapWord(null); setZhEntry(e); } }); } : undefined })
+      onTapJa: onTapWord ? (t) => { const e = zhEntry, wide = wideBox(); setZhEntry(null); onTapWord({ ...t, ...(wide ? { wide } : {}), backLabel: e.simp, onBack: () => { onTapWord(null); setZhEntry(e); } }); } : undefined })
   );
 }
 
