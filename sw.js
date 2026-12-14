@@ -1,6 +1,6 @@
 // Service worker for 漢字 Practice — enables offline use.
 // Bump CACHE_VERSION whenever you want to force-refresh cached files.
-const CACHE_VERSION = 'kanji-v240';
+const CACHE_VERSION = 'kanji-v244';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -44,6 +44,9 @@ self.addEventListener('fetch', (event) => {
       url.includes('/rest/v1/') || url.includes('api.anthropic.com')) {
     return; // don't call respondWith - browser handles it normally, uncached
   }
+  // The app asks for the dictionary under a versioned address when it needs the newest
+  // copy; that request must reach the server, and its (large) answer is not stored twice.
+  if (url.includes('cedict.json?')) return;
 
   const isNavigation = req.mode === 'navigate' ||
     (req.headers.get('accept') || '').includes('text/html');
