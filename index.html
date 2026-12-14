@@ -765,6 +765,7 @@ let _reopen = { readZh: null, wordsSheetId: null }; // same, for saved Chinese w
 // Module-level save hook so ChineseWordPopup can add a Chinese word to the user's
 // list from anywhere (Read, Dictionary) without prop-drilling. Set by App.
 let _zhSave = null; // { has(word): bool, add(entry): void }
+let _jaItems = [];  // the saved Japanese words, for "Words with X" lists outside the App component
 
 
 
@@ -2240,7 +2241,7 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
 // The Japanese side of a Chinese word: the same characters as a Japanese word
 // (whole word) and/or each character's Japanese meaning, with dictionary links.
 // Shared by the Chinese word popup (reading a text) and the saved-word sheet.
-function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJa }) {
+function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJa, onTapChar }) {
   // Resolve any character-level Japanese misses from kanjiapi.dev (live), merging
   // the results in so single kanji like 去 (not a JMdict word) still get a meaning.
   const [charFills, setCharFills] = React.useState({});
@@ -2299,7 +2300,8 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
               style: { fontSize: 18, fontWeight: 700, color: C.ink, cursor: 'pointer', borderBottom: `1px dotted ${C.gold}`, paddingBottom: 1 } }
           : { style: { fontSize: 18, fontWeight: 700, color: C.ink } }, jp.whole.word),
         jp.whole.reading && React.createElement('span', { style: { fontSize: 13, color: C.muted } }, jp.whole.reading),
-        dictBtn(jp.whole.word)
+        // In the popup the word itself is tappable, so it needs no arrow.
+        onTapJa ? null : dictBtn(jp.whole.word)
       ),
       React.createElement('div', { style: { fontSize: 14, color: C.ink, marginTop: 2, lineHeight: 1.5 } }, jp.whole.meanings.join('; '))
     ),
@@ -2310,7 +2312,11 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
           React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             React.createElement('span', { style: { fontSize: 17, fontWeight: 700, color: C.ink } }, c.word),
             c.reading && React.createElement('span', { style: { fontSize: 12, color: C.muted } }, c.reading),
-            dictBtn(c.word)
+            // Only for characters in your dictionary, as before. In the popup the arrow shows the
+            // character's own card in place; elsewhere it opens the Dictionary.
+            onTapChar ? (inUserDict && inUserDict(c.word)) && React.createElement('button', { onClick: () => onTapChar(c.word), title: 'Open this character',
+              style: { marginLeft: 'auto', background: 'none', border: 'none', color: C.accent, fontSize: 15, cursor: 'pointer', padding: '2px 4px', flexShrink: 0, lineHeight: 1,
+                display: 'inline-flex', alignItems: 'center' } }, '→') : dictBtn(c.word)
           ),
           React.createElement('div', { style: { fontSize: 13, color: C.ink, marginTop: 1, lineHeight: 1.4 } }, c.meanings.join(c.kanji ? ', ' : '; '))
         ))
@@ -2323,9 +2329,21 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
 // the Japanese side of the same characters, and an Add-to-words button.
 function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa }) {
   const [added, setAdded] = React.useState(false);
-  React.useEffect(() => { setAdded(false); }, [entry && entry.simp]);
+  // A character opened from this popup (its own card, shown in place of the word).
+  const [charView, setCharView] = React.useState(null);
+  React.useEffect(() => { setAdded(false); setCharView(null); }, [entry && entry.simp]);
   if (!entry) return null;
   const showTrad = entry.trad && entry.trad !== entry.simp;
+  // Tapping a character of the word: show it as a Japanese kanji when it is one (trying the
+  // traditional form too, 饮 -> 飲), otherwise as the Chinese character it is.
+  const openChar = (ch) => {
+    const t = [...(entry.trad || '')][[...entry.simp].indexOf(ch)];
+    const forms = [ch, (t && t !== ch) ? t : null].filter(Boolean);
+    (async () => {
+      for (const f of forms) { const info = await fetchKanjiInfo(f); if (info && info.meanings && info.meanings.length) { setCharView(f); return; } }
+      setCharView(ch);
+    })();
+  };
   return React.createElement('div', {
     onClick: onClose,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340,
@@ -2333,9 +2351,18 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa }) {
     React.createElement('div', {
       onClick: e => e.stopPropagation(),
       style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto' } },
+      charView ? React.createElement(React.Fragment, null,
+        React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+          React.createElement('button', { onClick: () => setCharView(null),
+            style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 13, padding: 0 } }, `← back to ${entry.simp}`),
+          React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')),
+        React.createElement(KanjiInfoCard, { char: charView }),
+        React.createElement(CharWordsList, { char: charView,
+          words: (_jaItems || []).filter(it => uniqueKanji(it.word).includes(charView)).sort((a, b) => compareReading(a, b)) })
+      ) : React.createElement(React.Fragment, null,
       React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' } },
         React.createElement('div', null,
-          React.createElement('span', { style: { fontSize: 30, fontWeight: 700, color: C.ink } }, entry.simp),
+          React.createElement(TappableKanji, { text: entry.simp, onTapKanji: openChar, style: { fontSize: 30, fontWeight: 700, color: C.ink } }),
           React.createElement('span', { style: { fontSize: 16, color: C.accent, fontWeight: 600, marginLeft: 10 } }, entry.pinyin),
           showTrad && React.createElement('span', { style: { fontSize: 13, color: C.muted, marginLeft: 10 } }, `trad. ${entry.trad}`)
         ),
@@ -2366,7 +2393,8 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa }) {
           React.createElement(MasterCheck, { item: (_zhSave.list || []).find(x => x.word === entry.simp) })
         );
       })(),
-      React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, divider: true, onTapJa })
+      React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, divider: true, onTapJa, onTapChar: setCharView })
+      )
     )
   );
 }
@@ -5223,6 +5251,164 @@ async function bookExportEpub(book, kind, cover) {
   return { blob: await zipBuild(all), name: title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() + '.epub' };
 }
 
+// ---- Bringing a book's notes and machine translations up to date ------------
+// They are stored one cloud row per chapter. Opening the book syncs them all at once,
+// so counts, lists, search and exports are right without opening each chapter:
+//  - Notes are small: every note row is fetched and merged with this device's copy.
+//  - Machine translations can be very large, so only changed chapters are fetched. A small
+//    extra row (the "translation index") records when each chapter's translations last
+//    changed; this device remembers which changes it already has.
+const bookTlIdxKey = (id) => `kanji-book-${id}-tlidx`;      // cloud + local: { chapter: time last changed }
+const bookTlSeenKey = (id) => `kanji-book-${id}-tlseen`;    // local only: { chapter: time of the change this device has }
+async function supabaseList(prefix, withValue) {
+  if (!SUPABASE_ENABLED) return null;
+  try {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/kanji_progress?user_id=eq.${getUserId()}&key=like.${prefix}*&select=${withValue ? 'key,value' : 'key'}&order=key`,
+        { cache: 'no-store', headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'Range-Unit': 'items', Range: `${from}-${from + 999}` } });
+      if (!res.ok) return null;
+      const rows = await res.json();
+      if (!Array.isArray(rows)) return null;
+      rows.forEach(r => {
+        let v;
+        if (withValue) { try { const p = JSON.parse(r.value); v = (p && typeof p === 'object' && 'v' in p) ? p.v : p; } catch (e) { v = null; } }
+        out.push({ key: r.key, value: v });
+      });
+      if (rows.length < 1000) break;
+    }
+    return out;
+  } catch (e) { return null; }
+}
+// A chapter's machine translations changed on this device: note it in the translation index.
+const _tlIdxTimers = {};
+async function bookTlTouch(bookId, ch) {
+  const now = Date.now();
+  const idx = (await bookLocalGet(bookTlIdxKey(bookId))) || {}, seen = (await bookLocalGet(bookTlSeenKey(bookId))) || {};
+  idx[ch] = now; seen[ch] = now;
+  await bookLocalPut(bookTlIdxKey(bookId), idx); await bookLocalPut(bookTlSeenKey(bookId), seen);
+  clearTimeout(_tlIdxTimers[bookId]);
+  _tlIdxTimers[bookId] = setTimeout(async () => {
+    // Another device may have added entries meanwhile: keep the newer time for each chapter.
+    const rem = await supabaseGet(bookTlIdxKey(bookId)), mine = (await bookLocalGet(bookTlIdxKey(bookId))) || {};
+    const merged = { ...((rem && rem.value) || {}) };
+    Object.keys(mine).forEach(c => { if (!(merged[c] >= mine[c])) merged[c] = mine[c]; });
+    bookPush(bookTlIdxKey(bookId), merged);
+  }, 2500);
+}
+// Returns { notes: { chapter: count } | null, tlChanged, failed }. onProgress(done, total) for translations.
+async function bookSyncAll(book, onProgress) {
+  if (!SUPABASE_ENABLED) return { notes: null, tlChanged: 0 };
+  const id = book.id, same = (x, y) => JSON.stringify(x || {}) === JSON.stringify(y || {});
+  let counts = null, tlChanged = 0, failed = false;
+  // 1. Notes
+  const rows = await supabaseList(`kanji-book-${id}-nt-`, true);
+  if (rows) {
+    counts = {};
+    const remote = {};
+    rows.forEach(r => { const m = r.key.match(/-nt-(\d+)$/); if (m && r.value && typeof r.value === 'object') remote[Number(m[1])] = r.value; });
+    for (let c = 0; c < book.chapters.length; c++) {
+      const key = bookNtKey(id, c);
+      const local = (book.notes && book.notes[c] > 0) || remote[c] ? await bookLocalGet(key) : null;
+      if (!local && !remote[c]) continue;
+      const merged = bookNotesMerge(local, remote[c]);
+      if (!same(merged, local)) await bookLocalPut(key, merged);
+      if (!same(merged, remote[c])) bookPush(key, merged);
+      const n = bookNoteCount(merged);
+      if (n) counts[c] = n;
+    }
+  } else failed = true;
+  // 2. Machine translations
+  const idxRow = await supabaseGet(bookTlIdxKey(id));
+  const idx = (idxRow && idxRow.value && typeof idxRow.value === 'object') ? idxRow.value : {};
+  const seen = (await bookLocalGet(bookTlSeenKey(id))) || {};
+  const need = [];
+  Object.keys(idx).forEach(c => { if (Number(c) < book.chapters.length && idx[c] > (seen[c] || 0)) need.push(Number(c)); });
+  // Chapters translated before the index existed: fetched once, where this device has none.
+  if (!seen._old) {
+    const keys = await supabaseList(`kanji-book-${id}-tl-`, false);
+    if (keys) {
+      for (const r of keys) {
+        const m = r.key.match(/-tl-(\d+)$/); if (!m) continue;
+        const c = Number(m[1]);
+        if (c >= book.chapters.length || idx[c] || need.includes(c)) continue;
+        if (!Object.keys(mtlCleanMap(await bookLocalGet(bookTlKey(id, c)))).length) need.push(c);
+      }
+      seen._old = 1;
+    } else failed = true;
+  }
+  need.sort((a, b) => a - b);
+  let done = 0;
+  const one = async (c) => {
+    const key = bookTlKey(id, c);
+    const rem = await supabaseGet(key);
+    if (rem && rem.value && typeof rem.value === 'object') {
+      const local = mtlCleanMap(await bookLocalGet(key)), remote = mtlCleanMap(rem.value);
+      const merged = { ...remote, ...local };          // this device's own wording wins where both have a paragraph
+      if (!same(merged, local)) { await bookLocalPut(key, merged); tlChanged++; bookMtlEmit({ type: 'sync', bookId: id, ch: c, map: merged }); }
+      if (!same(merged, remote)) bookPush(key, merged);
+      seen[c] = idx[c] || Date.now();
+    } else if (rem === null && idx[c]) failed = true;   // could not be fetched: try again next time
+    done++; if (onProgress) onProgress(done, need.length);
+  };
+  let next = 0;
+  const worker = async () => { while (next < need.length) await one(need[next++]); };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  await bookLocalPut(bookTlSeenKey(id), seen);
+  await bookLocalPut(bookTlIdxKey(id), { ...((await bookLocalGet(bookTlIdxKey(id))) || {}), ...idx });
+  return { notes: counts, tlChanged, failed };
+}
+
+// ---- Searching a book -------------------------------------------------------
+// scope: 'all' | 'orig' (the book's own text) | 'en' (uploaded translation) | 'mtl' | 'note'.
+// One result per matching paragraph and place: { ch, para, where, pre, hit, post }, in book
+// order, at most `cap`. Looks at what this device holds for machine translations and notes;
+// chapters themselves are downloaded if missing. onProgress(chaptersDone); stop() ends it early.
+async function bookSearch(book, scope, query, cap, onProgress, stop) {
+  const q = (query || '').trim().toLowerCase();
+  const out = [];
+  let more = false;
+  if (!q) return { results: out, more };
+  const want = (w) => scope === 'all' || scope === w;
+  const cache = {};
+  const quote = (text, at) => {
+    const t = text.replace(/\s+/g, ' ');
+    const i = Math.max(0, t.toLowerCase().indexOf(q, Math.max(0, at - 3)));
+    const from = Math.max(0, i - 22), to = Math.min(t.length, Math.max(i + q.length + 20, from + 60));
+    return { pre: (from > 0 ? '…' : '') + t.slice(from, i), hit: t.slice(i, i + q.length), post: t.slice(i + q.length, to) + (to < t.length ? '…' : '') };
+  };
+  const tryAdd = (ch, para, where, text) => {
+    if (!text) return;
+    const at = text.toLowerCase().indexOf(q);
+    if (at < 0) return;
+    if (out.length >= cap) { more = true; return; }
+    out.push({ ch, para, where, ...quote(text, at) });
+  };
+  for (let c = 0; c < book.chapters.length && !more; c++) {
+    if (stop && stop()) break;
+    const paras = await bookGet(bookChapterKey(book.id, c));
+    if (Array.isArray(paras)) {
+      const tl = want('mtl') ? mtlCleanMap(await bookLocalGet(bookTlKey(book.id, c))) : null;
+      const notes = (want('note') && book.notes && book.notes[c] > 0) ? ((await bookLocalGet(bookNtKey(book.id, c))) || {}) : null;
+      const own = (want('en') && book.tr) ? await bookOwnTranslations(book, c, cache) : null;
+      for (let i = 0; i < paras.length && !more; i++) {
+        if (want('orig')) tryAdd(c, i, 'orig', (paras[i] || '').replace(/^zh>\s?/, ''));
+        if (own) { const o = own.at(i); if (o) tryAdd(c, i, 'en', o.join(' ')); }
+        if (tl && tl[i]) tryAdd(c, i, 'mtl', tl[i]);
+        if (notes) tryAdd(c, i, 'note', bookNoteText(notes, i));
+      }
+    }
+    if (onProgress && (c % 5 === 4 || c === book.chapters.length - 1)) { onProgress(c + 1); await new Promise(r => setTimeout(r, 0)); }
+  }
+  return { results: out, more };
+}
+// Does this device hold any machine translation for the book? (Decides whether search offers "MTL".)
+async function bookHasMtl(book) {
+  if (book.mtlFull) return true;
+  for (let c = 0; c < book.chapters.length; c++) { if (Object.keys(mtlCleanMap(await bookLocalGet(bookTlKey(book.id, c)))).length) return true; }
+  return false;
+}
+
 // ---- Machine translation of many paragraphs --------------------------------
 // Translates the paragraphs listed in todo (indexes into paras). Neighbouring
 // paragraphs go in batches of up to 20, or about 3,000 characters; paragraphs that
@@ -5296,6 +5482,7 @@ async function bookMtlStart(book) {
     });
     await save();
     bookPush(key, map);
+    bookTlTouch(book.id, c);
     quota = r.quota;
   }
   job.running = false;
@@ -5697,7 +5884,7 @@ function BookCover({ src, title, width, tags }) {
 
 // One chapter, rendered with the same reader as saved texts. Remembers the
 // paragraph you are on and returns to it.
-function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps, notesOnly, embedded, onClose, onGoPara }) {
+function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps, notesOnly, embedded, onClose, onGoPara, backLabel, found }) {
   const [paras, setParas] = React.useState(undefined); // undefined = loading, null = unavailable
   const [editing, setEditing] = React.useState(false);   // Edit mode: line the uploaded translation up
   const boxRef = React.useRef(null);
@@ -5868,6 +6055,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     bookLocalPut(key, tlRef.current);
     clearTimeout(tlSaveRef.current);
     tlSaveRef.current = setTimeout(() => bookPush(key, tlRef.current), 1500);
+    bookTlTouch(book.id, ch);
   };
   // Machine translation of one paragraph: shown from the saved copy, or asked for once.
   const toggleTl = (i, blk) => {
@@ -5893,6 +6081,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   React.useEffect(() => () => { mtlStop.current = true; }, []);
   // A whole-book translation running in the background: show its paragraphs here as they arrive.
   React.useEffect(() => bookMtlSubscribe(ev => {
+    if (ev && ev.type === 'sync' && ev.bookId === book.id && ev.ch === ch) { tlRef.current = { ...ev.map, ...tlRef.current }; setTl(tlRef.current); return; }
     if (!ev || ev.type !== 'tl' || ev.bookId !== book.id || ev.ch !== ch || tlRef.current[ev.i]) return;
     tlRef.current = { ...tlRef.current, [ev.i]: ev.text }; setTl(tlRef.current);
   }), [book.id, ch]);
@@ -6039,6 +6228,24 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   }, [paras, ch]);
   // The notes list shows only the paragraphs that have a note; shown[k] is the real paragraph of block k.
   const shown = React.useMemo(() => notesOnly ? (paras || []).map((p, i) => i).filter(i => bookNoteText(notes, i)) : null, [notesOnly, paras, notes]);
+  // Arriving from a search result (found = { para, where }): show what was found, opening the
+  // translation or note it was found in, and mark the paragraph for a moment.
+  const foundDone = React.useRef(false);
+  React.useEffect(() => {
+    if (!paras || !found || foundDone.current || notesOnly) return;
+    const i = found.para;
+    if (found.where === 'note') { const t = bookNoteText(notes, i); if (!t) return; setNoteEdit({ i, text: t }); }   // waits for the notes to load
+    foundDone.current = true;
+    if (found.where === 'en') setOwnOpen(o => ({ ...o, [i]: true }));
+    if (found.where === 'mtl') setTlOpen(o => ({ ...o, [i]: true }));
+    // (No cleanup: this effect runs again when the notes load, and the mark must still appear.)
+    setTimeout(() => {
+      const el = boxRef.current && boxRef.current.querySelector('[data-blk="' + i + '"]');
+      if (!el) return;
+      el.style.transition = 'background-color .5s'; el.style.borderRadius = '6px'; el.style.backgroundColor = C.paperDark;
+      setTimeout(() => { el.style.backgroundColor = 'transparent'; }, 2600);
+    }, 900);
+  }, [paras, notes, found]);
   // Scrolling up a little brings in two bars (Back / Edit, and Previous / Next); scrolling
   // down, or reaching the top where the real ones are, puts them away again.
   const [bars, setBars] = React.useState(false);
@@ -6165,7 +6372,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     React.createElement('div', { key: 'top', className: 'chapbar top', 'aria-hidden': !bars,
       style: { background: C.paper, borderBottom: `1px solid ${C.line}`, padding: '12px 0', transform: bars ? 'none' : 'translateY(-110%)', opacity: bars ? 1 : 0, pointerEvents: bars ? 'auto' : 'none' } },
       barInner([
-        React.createElement('button', { key: 'b', onClick: onBack, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back'),
+        React.createElement('button', { key: 'b', onClick: onBack, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, whiteSpace: 'nowrap' } }, backLabel || '← Back'),
         React.createElement('div', { key: 't', style: { flex: 1, minWidth: 0, textAlign: 'center', fontSize: 12, color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, book.chapters[ch]),
         React.createElement('button', { key: 'e', onClick: toggleEditing, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit')])),
     React.createElement('div', { key: 'bottom', className: 'chapbar bottom', 'aria-hidden': !bars,
@@ -6192,7 +6399,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           }))
       : React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement('button', { onClick: onBack,
-            style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back'),
+            style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, backLabel || '← Back'),
           paras && React.createElement('button', { onClick: toggleEditing,
             style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0,
               color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit')),
@@ -6437,6 +6644,23 @@ function BooksMode({ switchEl, readerProps }) {
     bookMtlCoverage(b).then(r => { if (alive) setMtlCov({ id: b.id, done: r.done, total: r.total }); });
     return () => { alive = false; };
   }, [editOpen, nav.bookId, jobOn]);
+  // Opening a book's page brings its notes and machine translations up to date (bookSyncAll).
+  const [syncing, setSyncing] = useState(null);      // { id, done, total } while translations download
+  const syncedAt = React.useRef({});
+  const [syncTick, setSyncTick] = useState(0);
+  React.useEffect(() => {
+    if (nav.view !== 'book' || !nav.bookId) return;
+    const id = nav.bookId, b = booksRef.current.find(x => x.id === id);
+    if (!b || b.unsynced || (Date.now() - (syncedAt.current[id] || 0)) < 60000) return;
+    syncedAt.current[id] = Date.now();
+    bookSyncAll(b, (done, total) => setSyncing(total > 3 ? { id, done, total } : null)).then(r => {
+      setSyncing(null);
+      if (r.failed) syncedAt.current[id] = 0;        // try again next time the page opens
+      const cur = booksRef.current.find(x => x.id === id);
+      if (cur && r.notes && JSON.stringify(r.notes) !== JSON.stringify(cur.notes || {})) patchBook(id, { notes: r.notes });
+      if (r.tlChanged) setSyncTick(t => t + 1);      // re-check whether the whole book is translated now
+    }).catch(() => { setSyncing(null); syncedAt.current[id] = 0; });
+  }, [nav.view, nav.bookId]);
   // A book whose every paragraph has a machine translation is marked as such (shown as
   // "English (MTL)" in its details and "MTL" on its cover). Checked when its page opens
   // and when a whole-book translation ends. Only ever switched on: text is never un-translated.
@@ -6450,7 +6674,7 @@ function BooksMode({ switchEl, readerProps }) {
       bookMtlCoverage(b, true).then(r => { if (alive && !r.missing && r.total > 0 && r.done >= r.total) patchBook(id, { mtlFull: true }); });
     });
     return () => { alive = false; };
-  }, [nav.view, nav.bookId, jobOn]);
+  }, [nav.view, nav.bookId, jobOn, syncTick]);
   const openBookEdit = (book) => { setError(''); setBookEdit({ title: book.title || '', author: book.author || '', cover: null }); };
   const pickCover = async (file) => {
     if (!file) return;
@@ -6534,6 +6758,27 @@ function BooksMode({ switchEl, readerProps }) {
     setBusy('');
   };
   const [notesFor, setNotesFor] = useState(null);   // chapter whose notes list is open on the book page
+  // Search (book page). Kept while you visit a result, so Back can bring it up again as you left it.
+  const [search, setSearch] = useState(null);       // { bookId, open, scope, q, hasMtl, busy, done, results, more, searched }
+  const searchRun = React.useRef(0);
+  const searchBox = React.useRef(null), searchScroll = React.useRef(0);
+  const openSearch = (book) => {
+    setSearch(s => (s && s.bookId === book.id) ? { ...s, open: true } : { bookId: book.id, open: true, scope: 'all', q: '', hasMtl: !!book.mtlFull, results: null });
+    bookHasMtl(book).then(v => setSearch(s => (s && s.bookId === book.id) ? { ...s, hasMtl: v } : s));
+  };
+  const runSearch = async (book) => {
+    const s0 = search;
+    if (!s0 || !s0.q.trim()) return;
+    const run = ++searchRun.current;
+    setSearch(s => ({ ...s, busy: true, done: 0, results: null, more: false }));
+    const r = await bookSearch(book, s0.scope, s0.q, 200, (n) => { if (run === searchRun.current) setSearch(s => s ? { ...s, done: n } : s); }, () => run !== searchRun.current);
+    if (run !== searchRun.current) return;
+    searchScroll.current = 0;
+    setSearch(s => s ? { ...s, busy: false, results: r.results, more: r.more, searched: s0.q.trim() } : s);
+  };
+  useEffect(() => { if (!(search && search.open)) return; scrollLock(true); return () => scrollLock(false); }, [!!(search && search.open)]);
+  // Back from a result: the list is where you left it.
+  useEffect(() => { if (search && search.open && searchBox.current) searchBox.current.scrollTop = searchScroll.current; }, [!!(search && search.open)]);
   const [listOpen, setListOpen] = useState(null);   // 'notes' (every note in the book) | 'marks' (bookmarked chapters)
   useEffect(() => { if (!listOpen) return; scrollLock(true); return () => scrollLock(false); }, [listOpen]);
   // Export (Edit book): the English-only export needs every paragraph machine-translated.
@@ -6583,9 +6828,13 @@ function BooksMode({ switchEl, readerProps }) {
   if (nav.view === 'chapter' && book) {
     return React.createElement(BookChapter, { key: book.id + ':' + nav.ch, book, ch: nav.ch, readerProps,
       // Back to the book page, at the chapter you were just reading rather than the top.
+      backLabel: nav.from === 'search' ? '← Back to search' : undefined,
+      found: (nav.from === 'search' && nav.hit && nav.hit.ch === nav.ch) ? nav.hit : undefined,
       onBack: () => {
         const c = nav.ch;
         setNav({ view: 'book', bookId: book.id, ch: c }); window.scrollTo(0, 0);
+        // Came here from a search result: back to the search, as it was.
+        if (nav.from === 'search') { setSearch(s => (s && s.bookId === book.id) ? { ...s, open: true } : s); return; }
         let done = false;
         [0, 60, 200].forEach(ms => setTimeout(() => {
           if (done) return;
@@ -6595,7 +6844,7 @@ function BooksMode({ switchEl, readerProps }) {
           window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3));
         }, ms));
       },
-      onGo: (to) => openChapter(book, to),
+      onGo: (to) => { if (nav.from === 'search') { setPos(book.id, to, 0); setNav({ view: 'chapter', bookId: book.id, ch: to, from: 'search', hit: nav.hit }); window.scrollTo(0, 0); } else openChapter(book, to); },
       onPos: (ch, para) => setPos(book.id, ch, para),
       onPatch: (patch) => patchBook(book.id, patch),
       onOrganise: () => openOrganise(book, 'chapter') });
@@ -6615,9 +6864,8 @@ function BooksMode({ switchEl, readerProps }) {
       React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
         backBtn(() => setNav({ view: 'shelf', bookId: null, ch: 0 })),
         React.createElement('div', { style: { display: 'flex', gap: 16, alignItems: 'center' } },
-          React.createElement('button', { onClick: () => last ? openChapter(book, last.ch, true) : openChapter(book, 0),
-            style: { background: 'none', border: 'none', color: C.accent, fontSize: 13, fontWeight: 600, cursor: 'pointer', padding: 0 } },
-            last ? `Continue Chapter ${last.ch + 1}` : 'Start reading'),
+          React.createElement('button', { onClick: () => openSearch(book),
+            style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, 'Search'),
           React.createElement('button', { onClick: () => openBookEdit(book),
             style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, 'Edit'))
       ),
@@ -6642,10 +6890,23 @@ function BooksMode({ switchEl, readerProps }) {
           })()
         )
       ),
+      (syncing && syncing.id === book.id) && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } },
+        `Getting translations from your other devices… ${syncing.done} of ${syncing.total} chapters`),
       book.unsynced && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } },
         'Saved on this device only. ',
         React.createElement('span', { onClick: () => !busy && retrySync(book), style: { color: C.accent, fontWeight: 600, cursor: 'pointer' } }, 'Upload again')),
       !bookEdit && note,
+      // Continue where you stopped (or start the book): a row of its own above the chapters.
+      (() => {
+        const c = (last && last.ch < book.chapters.length) ? last.ch : 0;
+        return React.createElement('div', { onClick: () => last ? openChapter(book, c, true) : openChapter(book, 0),
+          style: { background: C.card, border: `1px solid ${C.accent}`, borderRadius: 8, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
+          React.createElement('div', { style: { fontSize: 13, fontWeight: 600, color: C.accent, flexShrink: 0 } }, last ? 'Continue' : 'Start reading'),
+          React.createElement('div', { style: { flex: 1 } }),
+          React.createElement('div', { style: { fontSize: 11, color: C.muted, flexShrink: 0 } }, c + 1),
+          React.createElement('div', { style: { minWidth: 0, fontSize: 14, color: C.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, book.chapters[c]),
+          React.createElement('div', { style: { fontSize: 15, color: C.accent, flexShrink: 0, lineHeight: 1 } }, '›'));
+      })(),
       React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
         book.chapters.map((title, i) => {
           const on = last && last.ch === i;
@@ -6663,6 +6924,49 @@ function BooksMode({ switchEl, readerProps }) {
                 display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 } }, React.createElement(NoteIcon, { size: 16, written: true }), book.notes[i]));
         })
       ),
+      (search && search.open && search.bookId === book.id) && (() => {
+        const close = () => { searchRun.current++; setSearch(s => s ? { ...s, open: false, busy: false } : s); };
+        const lang = book.lang === 'zh' ? '中文' : '日本語';
+        const scopes = [['orig', lang], book.tr ? ['en', 'English'] : null, search.hasMtl ? ['mtl', 'MTL'] : null,
+          Object.values(book.notes || {}).some(n => n > 0) ? ['note', 'Notes'] : null].filter(Boolean);
+        const chips = scopes.length > 1 ? [['all', 'All'], ...scopes] : scopes;
+        const scope = chips.some(c => c[0] === search.scope) ? search.scope : chips[0][0];
+        const names = { orig: lang, en: 'English', mtl: 'MTL', note: 'Notes' };
+        const small = { background: C.card, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: '8px 14px', fontSize: 12, cursor: 'pointer', flexShrink: 0 };
+        const go = () => { if (scope !== search.scope) setSearch(s => ({ ...s, scope })); runSearch(book); };
+        const res = search.results;
+        return React.createElement('div', { onClick: close,
+          style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' } },
+          React.createElement('div', { onClick: e => e.stopPropagation(), ref: searchBox,
+            style: { background: C.paper, borderRadius: '16px 16px 0 0', padding: '20px 20px 28px', width: '100%', maxWidth: 480, maxHeight: '85vh', overflowY: 'auto', boxSizing: 'border-box', overscrollBehavior: 'contain' } },
+            React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 } },
+              React.createElement('div', { style: { fontSize: 22, fontWeight: 700, color: C.ink } }, 'Search'),
+              React.createElement('button', { onClick: close, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted, padding: 0, lineHeight: 1 } }, '✕')),
+            // Where to look
+            chips.length > 1 && React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 } },
+              chips.map(([k, label]) => React.createElement('button', { key: k, onClick: () => setSearch(s => ({ ...s, scope: k })),
+                style: { background: scope === k ? C.accent : C.card, color: scope === k ? bestText(C.accent) : C.muted, border: `1px solid ${scope === k ? C.accent : C.line}`,
+                  borderRadius: 999, padding: '3px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' } }, label))),
+            React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 10 } },
+              React.createElement('input', { value: search.q, placeholder: 'Search this book', autoFocus: !res,
+                onChange: e => { const v = e.target.value; setSearch(s => ({ ...s, q: v })); },
+                onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); go(); } },
+                style: { flex: 1, minWidth: 0, boxSizing: 'border-box', fontSize: 15, color: C.ink, background: C.card, border: `1px solid ${C.line}`, borderRadius: 8, padding: '8px 10px', outline: 'none', fontFamily: 'inherit' } }),
+              React.createElement('button', { onClick: go, style: small }, 'Search')),
+            search.busy && React.createElement('div', { style: { fontSize: 12, color: C.muted, marginBottom: 6 } }, `Searching… ${search.done || 0} of ${book.chapters.length} chapters`),
+            (!search.busy && res) && React.createElement('div', { style: { fontSize: 12, color: C.muted, marginBottom: 6 } },
+              res.length ? `${search.more ? 'First ' : ''}${res.length} result${res.length === 1 ? '' : 's'}${search.more ? '. There are more; try a longer search.' : ''}` : `No results for "${search.searched}".`),
+            (!search.busy && res) && React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              res.map((r, k) => React.createElement('div', { key: k,
+                onClick: () => { searchScroll.current = searchBox.current ? searchBox.current.scrollTop : 0; setSearch(s => ({ ...s, open: false }));
+                  setPos(book.id, r.ch, r.para); setNav({ view: 'chapter', bookId: book.id, ch: r.ch, from: 'search', hit: { ch: r.ch, para: r.para, where: r.where } }); },
+                style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 8, padding: '8px 12px', cursor: 'pointer' } },
+                React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 11, color: C.muted, marginBottom: 3 } },
+                  React.createElement('span', { style: { minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${r.ch + 1} · ${book.chapters[r.ch]}`),
+                  React.createElement('span', { style: { color: C.gold, fontWeight: 600, flexShrink: 0 } }, names[r.where])),
+                React.createElement('div', { style: { fontSize: 14, lineHeight: 1.5, color: C.ink, overflowWrap: 'anywhere' } },
+                  r.pre, React.createElement('span', { style: { background: C.paperDark, fontWeight: 700, borderRadius: 3, padding: '0 1px' } }, r.hit), r.post))))));
+      })(),
       listOpen && (() => {
         const close = () => setListOpen(null);
         const noteChs = Object.keys(book.notes || {}).map(Number).filter(c => c < book.chapters.length && book.notes[c] > 0).sort((a, b) => a - b);
@@ -7034,6 +7338,7 @@ function App() {
   });
   // Every saved word, Japanese and Chinese: the one pool the active list and Study draw from.
   const allWords = React.useMemo(() => [...(items || []), ...zhWords], [items, zhWords]);
+  useEffect(() => { _jaItems = items || []; }, [items]);
   useEffect(() => { _zhSave = { list: zhWords, has: (w) => zhWords.some(x => x.word === w), add: (e) => addZhWord(e), open: (e) => setZhTap(e) }; }, [zhWords]);
   const [mode, setModeState] = useState(() => {
     const m = localStorage.getItem(MODE_KEY);
