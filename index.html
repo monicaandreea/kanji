@@ -43,6 +43,8 @@
   html { scrollbar-gutter: stable; }
   /* Word panel on a wide screen: no right-hand column when there is nothing to put in it. */
   .wp-right:empty { display: none; }
+  /* The word that panel is showing, faintly marked in the text while it is open. */
+  body.wp-open .tw-cur { background: color-mix(in srgb, var(--tw-cur, #888) 22%, transparent); border-radius: 3px; }
   /* While that panel is open, what is pinned to the bottom of the screen sits just above it. */
   body.wp-open .backtotop { margin-bottom: var(--wp-room, 0px); }
   /* The chapter's footer bar (and the hold bar on touch screens) stay at the bottom: the panel sits on top of them. */
@@ -465,7 +467,17 @@ const MODE_KEY = "kanji-mode";
 const STUDY_TYPES_KEY = "kanji-study-types"; // which practice types are enabled
 const REVIEW_MASTERED_KEY = "kanji-review-mastered"; // occasionally resurface mastered words
 const COLOR_WORDS_KEY = "kanji-color-words"; // colour sentence words by their status
-const ZH_UNDERLINE = "#2f9e9e";  // teal: Chinese word underline (distinct from Japanese gold)
+// Chinese word underline: the opposite colour of the Japanese one (C.gold, which follows
+// the theme), so the two scripts read apart in every theme. Same strength and lightness,
+// the hue half way round the colour wheel.
+let _zhUl = { from: null, to: '#2f9e9e' };
+function zhUnderline() {
+  if (_zhUl.from !== C.gold) {
+    const rgb = hexToRgb(C.gold), hsl = rgb && rgbToHsl(rgb);
+    _zhUl = { from: C.gold, to: hsl ? hslToHex(hsl.h + 180, hsl.s, hsl.l) : '#2f9e9e' };
+  }
+  return _zhUl.to;
+}
 const WIDE_READ_KEY = "kanji-wide-read";     // let the Read tab use more width on large screens
 const HIDE_FURI_KEY = "kanji-hide-furigana"; // hide furigana in processed text until hover/hold/space
 const HIDE_PINYIN_KEY = "kanji-hide-pinyin"; // hide Chinese pinyin in saved texts until hover/hold/space
@@ -774,6 +786,9 @@ const STATUS_COLOR_KEY = { inlist: 'muted', studying: 'gold', mastered: 'correct
 // through every intermediate component. Set by App when the setting is on.
 let _wordStatusMap = null;
 let _zhStatusMap = null;
+// The same maps kept whether or not words are coloured: the arrow keys in the reader's
+// word panel use them to pass over mastered words.
+let _wordStatusAll = null, _zhStatusAll = null;
 // What is open right now (read when leaving for the Dictionary) and what to
 // reopen when coming back from it, so you land exactly where you left.
 let _openNow = { readZh: null, wordsSheetId: null };
@@ -2309,7 +2324,7 @@ function TappableSentence({ sentence, onTapWord, furigana = true, statusMap }) {
       // text when furigana is toggled off. This reserves the vertical space so
       // the sentence doesn't shift/reflow when toggling furigana on and off.
       return React.createElement('span', {
-        key: i,
+        key: i, className: tokenStatus(t, _wordStatusAll) === 'mastered' ? 'tw tw-m' : 'tw',
         onClick: () => onTapWord(t),
         style: { cursor: 'pointer', borderBottom: `1px dotted ${C.gold}`, paddingBottom: 1,
           ...(stColor ? { color: stColor } : {}) }
@@ -2359,15 +2374,16 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
       // Distinct colour from Japanese (gold) so the two scripts read apart.
       // Optional status colour (in-list / studying / mastered), as for Japanese words.
       const st = _zhStatusMap ? _zhStatusMap[s.text] : null;
-      const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${ZH_UNDERLINE}`, paddingBottom: 1, ...(st ? { color: C[STATUS_COLOR_KEY[st]] } : {}) };
+      const twCls = (_zhStatusAll && _zhStatusAll[s.text] === 'mastered') ? 'tw tw-m' : 'tw';
+      const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${zhUnderline()}`, paddingBottom: 1, ...(st ? { color: C[STATUS_COLOR_KEY[st]] } : {}) };
       // In saved texts, show the word's pinyin above it as a ruby (tone marks from
       // CC-CEDICT). Visibility is governed by CSS, exactly like Japanese furigana.
       const py = pinyin && entry && entry.pinyin ? (fixes[i] || entry.pinyin) : null;
       if (py) {
-        return React.createElement('ruby', { key: i, onClick: onTap, style: wordStyle },
+        return React.createElement('ruby', { key: i, className: twCls, onClick: onTap, style: wordStyle },
           s.text, React.createElement('rt', { className: 'py' }, pinyinJoined(py)));
       }
-      return React.createElement('span', { key: i, onClick: onTap, style: wordStyle }, s.text);
+      return React.createElement('span', { key: i, className: twCls, onClick: onTap, style: wordStyle }, s.text);
     })
   );
 }
@@ -4614,6 +4630,44 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     const r = cardRef.current.getBoundingClientRect();
     return r.width >= 520 ? { left: Math.round(r.left), width: Math.round(r.width) } : null;
   };
+  // With that panel open, the word it shows is marked in the text, and the left and right
+  // arrow keys move to the word before or after it (the same as tapping that word).
+  const curWord = React.useRef(null);
+  const markWord = (e) => {
+    const el = e.target && e.target.closest ? e.target.closest('.tw') : null;
+    if (!el || !wideBox()) return;
+    if (curWord.current && curWord.current !== el) curWord.current.classList.remove('tw-cur');
+    curWord.current = el; el.classList.add('tw-cur');
+    document.body.style.setProperty('--tw-cur', C.accent);
+  };
+  const wideBoxRef = React.useRef(null); wideBoxRef.current = wideBox;
+  React.useEffect(() => {
+    if (!blockExtra) return;
+    const onKey = (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const a = document.activeElement, tag = a && a.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (a && a.isContentEditable)) return;
+      const cur = curWord.current, card = cardRef.current;
+      if (!document.body.classList.contains('wp-open') || !cur || !card || !card.contains(cur) || !wideBoxRef.current()) return;
+      // Mastered words are passed over.
+      const all = [...card.querySelectorAll('.tw')], step = e.key === 'ArrowRight' ? 1 : -1;
+      let k = all.indexOf(cur) + step;
+      while (all[k] && all[k].classList.contains('tw-m')) k += step;
+      const next = all[k];
+      e.preventDefault();
+      if (!next) return;
+      next.click();
+      // Bring it into view if it is off screen or behind the panel.
+      const r = next.getBoundingClientRect(), cs = getComputedStyle(document.body);
+      const room = (parseInt(document.body.style.getPropertyValue('--wp-room'), 10) || 0) + (document.body.classList.contains('chapfoot-on') ? (parseInt(cs.getPropertyValue('--chapfoot-h'), 10) || 51) : 0);
+      const top = 80, bottom = window.innerHeight - room - 24;
+      if (r.bottom > bottom) window.scrollBy(0, r.bottom - bottom);
+      else if (r.top < top) window.scrollBy(0, r.top - top);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [!!blockExtra]);
   // Buttons floated on a paragraph's last line start a little way down it, to be level with
   // the characters. When the line is too full and they drop below it, that offset would only
   // be an empty gap, so it is removed for those (and restored if they fit again later).
@@ -4784,7 +4838,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       )
     ),
     React.createElement('div', {
-      className: readingCls || undefined, ref: cardRef,
+      className: readingCls || undefined, ref: cardRef, onClickCapture: markWord,
       style: { background: C.card, border: `1px solid ${C.line}`,
         borderRadius: 10, padding: '18px 16px', display: 'flex', flexDirection: 'column', ...((blockExtra && sideOut && sideGap) ? { marginRight: sideGap } : {}) } },
       blocks.map((blk, i) =>
@@ -7828,8 +7882,10 @@ function App() {
 
   // Maintain the module-level word-status map used to colour sentence words.
   React.useEffect(() => {
-    _wordStatusMap = colorWords ? buildWordStatusMap(items || [], progress, masteryTarget) : null;
-    _zhStatusMap = colorWords ? buildWordStatusMap(zhWords, progress, masteryTarget) : null;
+    _wordStatusAll = buildWordStatusMap(items || [], progress, masteryTarget);
+    _zhStatusAll = buildWordStatusMap(zhWords, progress, masteryTarget);
+    _wordStatusMap = colorWords ? _wordStatusAll : null;
+    _zhStatusMap = colorWords ? _zhStatusAll : null;
   }, [colorWords, items, zhWords, progress, masteryTarget]);
 
   useEffect(() => {
