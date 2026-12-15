@@ -2055,7 +2055,22 @@ function useWidePanelRoom(ref, on) {
     document.body.classList.add('wp-open');
     const ro = window.ResizeObserver ? new ResizeObserver(set) : null;
     if (ro) ro.observe(el);
+    // Enter adds the word to your words; Enter again marks it as mastered. (It presses the
+    // panel's own two buttons, so it does exactly what they do.)
+    const onKey = (e) => {
+      if (e.key !== 'Enter' || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
+      const a = document.activeElement, tag = a && a.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (a && a.isContentEditable)) return;
+      const row = el.querySelector('.wp-add');
+      if (!row) return;
+      e.preventDefault();
+      const [add, master] = row.querySelectorAll('button');
+      if (add && !add.disabled) add.click();
+      else if (master && !master.disabled) master.click();
+    };
+    window.addEventListener('keydown', onKey);
     return () => {
+      window.removeEventListener('keydown', onKey);
       if (ro) ro.disconnect();
       _wpRoomOwners--;
       // Not straight away: when one panel replaces another the room stays as it is.
@@ -2210,7 +2225,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
           )
         )
       );
-  const addEl = React.createElement('div', { style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
+  const addEl = React.createElement('div', { className: wide ? 'wp-add' : undefined, style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
         React.createElement('button', {
           onClick: (alreadyHave || added || loading) ? undefined : doAdd,
           disabled: alreadyHave || added || loading,
@@ -2515,7 +2530,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
         // Same button and labels as adding a Japanese word from a text.
         const alreadyHave = _zhSave.has(entry.simp) && !added;
         const label = alreadyHave ? 'Already in your words' : added ? '✓ Added' : '+ Add to my words';
-        return React.createElement('div', { style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
+        return React.createElement('div', { className: wide ? 'wp-add' : undefined, style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
           React.createElement('button', {
             onClick: (alreadyHave || added) ? undefined : () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs, src: entry.src || null }); setAdded(true); },
             disabled: alreadyHave || added,
@@ -4630,12 +4645,19 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     const r = cardRef.current.getBoundingClientRect();
     return r.width >= 520 ? { left: Math.round(r.left), width: Math.round(r.width) } : null;
   };
-  // With that panel open, the word it shows is marked in the text, and the left and right
-  // arrow keys move to the word before or after it (the same as tapping that word).
+  // With that panel open, the word it shows is marked in the text, and the arrow keys move
+  // to the word before or after it, or on the line above or below (the same as tapping it).
   const curWord = React.useRef(null);
+  const goalX = React.useRef(null), viewT = React.useRef(0);
+  // A Japanese word's panel belongs to the whole app, so it would stay open after leaving
+  // the chapter (Back, another chapter, another tab): close it on the way out.
+  const tapWordRef = React.useRef(null); tapWordRef.current = onTapWord;
+  const wideJaOpen = React.useRef(false);
+  React.useEffect(() => () => { clearTimeout(viewT.current); if (wideJaOpen.current && tapWordRef.current) tapWordRef.current(null); }, []);
   const markWord = (e) => {
     const el = e.target && e.target.closest ? e.target.closest('.tw') : null;
     if (!el || !wideBox()) return;
+    goalX.current = null;
     if (curWord.current && curWord.current !== el) curWord.current.classList.remove('tw-cur');
     curWord.current = el; el.classList.add('tw-cur');
     document.body.style.setProperty('--tw-cur', C.accent);
@@ -4644,26 +4666,59 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   React.useEffect(() => {
     if (!blockExtra) return;
     const onKey = (e) => {
-      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      const vert = e.key === 'ArrowDown' || e.key === 'ArrowUp';
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && !vert) return;
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const a = document.activeElement, tag = a && a.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (a && a.isContentEditable)) return;
       const cur = curWord.current, card = cardRef.current;
       if (!document.body.classList.contains('wp-open') || !cur || !card || !card.contains(cur) || !wideBoxRef.current()) return;
       // Mastered words are passed over.
-      const all = [...card.querySelectorAll('.tw')], step = e.key === 'ArrowRight' ? 1 : -1;
-      let k = all.indexOf(cur) + step;
-      while (all[k] && all[k].classList.contains('tw-m')) k += step;
-      const next = all[k];
+      const all = [...card.querySelectorAll('.tw')], step = (e.key === 'ArrowRight' || e.key === 'ArrowDown') ? 1 : -1;
+      let next = null;
+      if (vert) {
+        // Up / down: the word on the line above or below that sits closest to this one
+        // (lines run on from paragraph to paragraph, like a grid).
+        // Like a text cursor, a run of ups and downs keeps to the column it started in, even
+        // after passing through a short line.
+        const c = cur.getBoundingClientRect(), tol = Math.max(6, c.height / 2);
+        if (goalX.current === null) goalX.current = (c.left + c.right) / 2;
+        const cx = goalX.current;
+        let lineY = null, best = null, bestD = Infinity;
+        const from = all.indexOf(cur);
+        for (let k = from + step; k >= 0 && k < all.length; k += step) {
+          const el = all[k];
+          if (el.classList.contains('tw-m')) continue;
+          const r = el.getBoundingClientRect();
+          if (Math.abs(r.bottom - c.bottom) < tol) continue;            // still this line
+          if (lineY === null) lineY = r.bottom;
+          else if (Math.abs(r.bottom - lineY) >= tol) break;            // past the nearest line
+          const d = Math.abs((r.left + r.right) / 2 - cx);
+          if (d < bestD) { bestD = d; best = el; }
+        }
+        next = best;
+      } else {
+        goalX.current = null;
+        let k = all.indexOf(cur) + step;
+        while (all[k] && all[k].classList.contains('tw-m')) k += step;
+        next = all[k];
+      }
       e.preventDefault();
       if (!next) return;
+      const keepX = goalX.current;
       next.click();
-      // Bring it into view if it is off screen or behind the panel.
-      const r = next.getBoundingClientRect(), cs = getComputedStyle(document.body);
-      const room = (parseInt(document.body.style.getPropertyValue('--wp-room'), 10) || 0) + (document.body.classList.contains('chapfoot-on') ? (parseInt(cs.getPropertyValue('--chapfoot-h'), 10) || 51) : 0);
-      const top = 80, bottom = window.innerHeight - room - 24;
-      if (r.bottom > bottom) window.scrollBy(0, r.bottom - bottom);
-      else if (r.top < top) window.scrollBy(0, r.top - top);
+      goalX.current = keepX;   // (the click itself counts as a tap, which forgets the column)
+      // Bring it into view if it is off screen or behind the panel (once the panel has
+      // taken the new word's height).
+      clearTimeout(viewT.current);
+      viewT.current = setTimeout(() => {
+        if (curWord.current !== next || !document.body.contains(next)) return;
+        const r = next.getBoundingClientRect(), cs = getComputedStyle(document.body);
+        const room = (parseInt(document.body.style.getPropertyValue('--wp-room'), 10) || 0) + (document.body.classList.contains('chapfoot-on') ? (parseInt(cs.getPropertyValue('--chapfoot-h'), 10) || 51) : 0);
+        const top = 80, bottom = window.innerHeight - room - 24;
+        if (r.bottom > bottom) window.scrollBy(0, r.bottom - bottom);
+        else if (r.top < top) window.scrollBy(0, r.top - top);
+      }, 90);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -4764,7 +4819,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     // translation), so saving the word can keep it as an example sentence.
     const blkIdx = parseInt(key, 10);
     const tapZh = sentenceFor ? (e) => { const src = sentenceFor(blkIdx); if (onTapWord && wideBox()) onTapWord(null); setZhEntry(src ? { ...e, src } : e); } : setZhEntry;
-    const tapJa = (sentenceFor && onTapWord) ? (t) => { const src = sentenceFor(blkIdx), wide = wideBox(); if (wide) setZhEntry(null); onTapWord((src || wide) ? { ...t, ...(src ? { src } : {}), ...(wide ? { wide } : {}) } : t); } : onTapWord;
+    const tapJa = (sentenceFor && onTapWord) ? (t) => { const src = sentenceFor(blkIdx), wide = wideBox(); if (wide) { setZhEntry(null); wideJaOpen.current = true; } onTapWord((src || wide) ? { ...t, ...(src ? { src } : {}), ...(wide ? { wide } : {}) } : t); } : onTapWord;
     let line = rawLine;
     // Horizontal rule: a line of three or more dashes.
     if (/^-{3,}$/.test(line.trim())) {
@@ -4880,7 +4935,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     ),
     zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict, wide: wideBox(),
       // The Japanese word's own screen replaces this one.
-      onTapJa: onTapWord ? (t) => { const e = zhEntry, wide = wideBox(); setZhEntry(null); onTapWord({ ...t, ...(wide ? { wide } : {}), backLabel: e.simp, onBack: () => { onTapWord(null); setZhEntry(e); } }); } : undefined })
+      onTapJa: onTapWord ? (t) => { const e = zhEntry, wide = wideBox(); if (wide) wideJaOpen.current = true; setZhEntry(null); onTapWord({ ...t, ...(wide ? { wide } : {}), backLabel: e.simp, onBack: () => { onTapWord(null); setZhEntry(e); } }); } : undefined })
   );
 }
 
