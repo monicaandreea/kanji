@@ -1284,16 +1284,17 @@ function initCedict() {
     let db = null;
     try { db = await idbOpen(); } catch {}
     if (db) {
-      const cached = await idbGet(db, 'cedict-v8');
+      const cached = await idbGet(db, 'cedict-v9');
       if (cached && cached.simp) { cedictData = cached; return true; }
     }
-    // The current dictionary lists every reading of a word (see the format note above).
-    const current = (j) => !!(j && j.simp && j.simp['了'] && j.simp['了'].length > 3);
+    // The current dictionary lists every reading of a word (see the format note above) and
+    // carries word frequencies ("freq": how common each word is, for splitting sentences).
+    const current = (j) => !!(j && j.simp && j.simp['了'] && j.simp['了'].length > 3 && j.freq && j.freqTotal);
     try {
       // Asked for under a versioned address and re-checked with the server, so neither the
       // offline cache nor the browser's own cache can hand back an older copy of the file.
       let json = null;
-      try { const res = await fetch('cedict.json?v=8', { cache: 'no-cache' }); if (res.ok) json = await res.json(); } catch (e) {}
+      try { const res = await fetch('cedict.json?v=9', { cache: 'no-cache' }); if (res.ok) json = await res.json(); } catch (e) {}
       const fresh = current(json);
       if (!json || !json.simp) {
         // Offline (or the file is missing): whatever copy the offline cache has will do for now.
@@ -1304,8 +1305,8 @@ function initCedict() {
       cedictData = json;
       // Only the current file is kept; an older one is used for this visit and asked for again next time.
       if (db && fresh) {
-        idbSet(db, 'cedict-v8', json);
-        ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7'].forEach(v => idbDel(db, 'cedict-' + v));   // free stale copies (~15MB each)
+        idbSet(db, 'cedict-v9', json);
+        ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8'].forEach(v => idbDel(db, 'cedict-' + v));   // free stale copies (~15MB each)
       }
       return true;
     } catch (e) { cedictData = { simp: {}, meaning: {} }; return false; }
@@ -1433,6 +1434,50 @@ function isHanChar(ch) {
          (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x2a6df);
 }
 const MAX_ZH_WORD = 6; // longest CC-CEDICT word length we try to match
+// Splitting a run of Chinese characters into words. Taking the longest dictionary word at
+// each step goes wrong when two words overlap: 他人生就像 came out as 他人 + 生就 + 像,
+// though 他 + 人生 + 就 + 像 is what it says. So every way of cutting the run into dictionary
+// words is weighed by how common its words are (the dictionary's "freq" counts) and the
+// most likely one wins. A dictionary word is never worth less than its own pieces, so words
+// are not broken up for nothing (想起来 stays whole): the counts only settle overlaps.
+// Dictionary entries that are almost never a word of their own in a sentence, and steal a
+// character from the real word next to them (跑得很快 is 跑 + 得 + 很 + 快, not 得很).
+const ZH_NOT_A_WORD = { '得很': 1, '得来': 1, '了了': 1 };
+let _zhScoreMemo = new Map(), _zhScoreFor = null;
+function zhWordScore(w, len) {
+  if (_zhScoreFor !== cedictData) { _zhScoreMemo = new Map(); _zhScoreFor = cedictData; }
+  const hit = _zhScoreMemo.get(w);
+  if (hit !== undefined) return hit;
+  const f = cedictData.freq[w], total = cedictData.freqTotal;
+  let sc;
+  if (len === 1) sc = Math.log((f || 1) / total);
+  else {
+    const parts = zhBestPath([...w], len - 1).score + 0.7;      // a little better than its pieces
+    sc = f ? Math.max(Math.log(f / total), parts) : parts;
+  }
+  _zhScoreMemo.set(w, sc);
+  return sc;
+}
+// Best cut of "run" (an array of characters) into words of at most maxLen characters.
+function zhBestPath(run, maxLen) {
+  const n = run.length, sc = new Array(n + 1).fill(-Infinity), back = new Array(n + 1).fill(0);
+  sc[0] = 0;
+  for (let a = 0; a < n; a++) {
+    if (sc[a] === -Infinity) continue;
+    let w = '';
+    for (let len = 1; len <= Math.min(maxLen, n - a); len++) {
+      w += run[a + len - 1];
+      if (len > 1 && (!cedictData.simp[w] || ZH_NOT_A_WORD[w])) continue;
+      const v = sc[a] + zhWordScore(w, len);
+      if (v > sc[a + len]) { sc[a + len] = v; back[a + len] = a; }
+    }
+  }
+  const words = [];
+  for (let e = n; e > 0; e = back[e]) words.unshift(run.slice(back[e], e).join(''));
+  return { words, score: sc[n] };
+}
+function zhBestSplit(run) { return zhBestPath(run, MAX_ZH_WORD).words; }
+
 function segmentChinese(text) {
   const chars = [...(text || '')];
   const out = [];
@@ -1443,7 +1488,13 @@ function segmentChinese(text) {
     const ch = chars[i];
     if (!isHanChar(ch)) { buf += ch; i++; continue; }
     flush();
-    // try the longest dictionary match starting here
+    if (cedictData && cedictData.freq) {
+      // The whole run of Chinese characters is split in the most likely way (see zhBestSplit).
+      let j = i; while (j < chars.length && isHanChar(chars[j])) j++;
+      zhBestSplit(chars.slice(i, j)).forEach(w => out.push({ text: w, zh: true }));
+      i = j; continue;
+    }
+    // (An older dictionary file without frequencies: the longest dictionary word each time.)
     let matched = null;
     const maxLen = Math.min(MAX_ZH_WORD, chars.length - i);
     for (let len = maxLen; len >= 2; len--) {
@@ -1472,6 +1523,18 @@ function segmentChinese(text) {
 //   见得/去得/来得/过得/到得 + 了   见得了  -> ... de + liǎo  (the splitter joins 得 to the verb)
 const ZH_PRONOUNS = '我你您他她它们咱谁这那哪';
 const ZH_GLUED_DE = { '见得': 1, '去得': 1, '来得': 1, '过得': 1, '到得': 1 };
+// ---- A character or word whose reading depends on where it stands ----
+// The dictionary's first reading is not always the one a word has in a sentence. These
+// tables and rules pick the reading for the pinyin shown above running text (the popup
+// still lists every reading). They cover the clear, common cases.
+// A character standing as a word by itself: the reading it nearly always has there.
+const ZH_ALONE = { '长': 'cháng', '教': 'jiāo', '似': 'sì', '切': 'qiē', '弹': 'tán' };
+// Whole words the dictionary lists first under a rarer reading.
+const ZH_WORD_READING = { '到了': 'dào le', '过得': 'guò de', '东西': 'dōng xi', '地方': 'dì fang', '多少': 'duō shao',
+  '人家': 'rén jia', '好处': 'hǎo chu', '穿着': 'chuān zhe', '大夫': 'dài fu', '孙子': 'sūn zi' };
+const ZH_COUNT = '一二两三四五六七八九十百千万几半每这那哪某第数0123456789０１２３４５６７８９';   // a count or pointer before a measure word
+const ZH_DEGREE = '很太真挺好最更较极非';                                                  // "very", "too"...
+const ZH_BEFORE_VERB = '不没别要想会能就才再都也还又刚已将正可该得把被给让叫';             // what stands before a main verb
 function zhReadingFixes(segs) {
   const fix = {};
   const isVerb = (t) => {
@@ -1481,16 +1544,85 @@ function zhReadingFixes(segs) {
     const lists = e[3] ? e[3].map(r => r[1]) : [e[1]];
     return lists.some(l => (l || []).some(d => /^(\([^)]*\)\s*)?to /.test(d)));
   };
-  for (let i = 1; i < segs.length; i++) {
-    const s = segs[i], p = segs[i - 1];
-    if (!s.zh || !p.zh) continue;                       // must follow a word directly, no punctuation between
-    if (s.text === '不了') fix[i] = 'bù liǎo';
-    else if (s.text === '得了' && isVerb(p.text)) fix[i] = 'de liǎo';
-    else if (s.text === '了' && ZH_GLUED_DE[p.text] && fix[i - 1] === undefined) {
-      const e = cedictData && cedictData.simp[p.text];
-      fix[i] = 'liǎo';
-      if (e && e[0]) fix[i - 1] = e[0].split(' ')[0] + ' de';
+  const last = (t) => t ? [...t].pop() : '', first = (t) => t ? [...t][0] : '';
+  const allIn = (t, set) => !!t && [...t].every(c => set.includes(c));
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (!s.zh) continue;
+    // p, n: the words directly before and after (nothing if punctuation comes between).
+    const p = (i > 0 && segs[i - 1].zh) ? segs[i - 1].text : '', n = (i + 1 < segs.length && segs[i + 1].zh) ? segs[i + 1].text : '';
+    const n2 = (n && i + 2 < segs.length && segs[i + 2].zh) ? segs[i + 2].text : '';
+    const t = s.text;
+    if (p) {
+      // 了 read liǎo in the "can / cannot" pattern:
+      //   verb + 不了   做不了 -> bù liǎo   (不了 on its own, "no thanks", stays bù le)
+      //   verb + 得了   吃得了 -> de liǎo   (他得了奖 stays dé le: 他 is not a verb)
+      //   见得/去得/来得/过得/到得 + 了 -> ... de + liǎo
+      if (t === '不了') { fix[i] = 'bù liǎo'; continue; }
+      if (t === '得了' && isVerb(p)) { fix[i] = 'de liǎo'; continue; }
+      if (t === '了' && ZH_GLUED_DE[p]) {
+        const e = cedictData && cedictData.simp[p];
+        fix[i] = 'liǎo';
+        if (e && e[0]) fix[i - 1] = e[0].split(' ')[0] + ' de';
+        continue;
+      }
     }
+    if (ZH_WORD_READING[t]) {
+      // 穿着 as a noun ("clothing") before 打扮 / 很 / 朴素...: zhuó. Otherwise "wearing".
+      if (t === '穿着' && (!n || '打很朴整得'.includes(first(n)))) continue;
+      if (fix[i] === undefined) fix[i] = ZH_WORD_READING[t];
+      continue;
+    }
+    if ([...t].length !== 1) continue;
+    let r = ZH_ALONE[t] || null;
+    switch (t) {
+      case '只': if (p && ZH_COUNT.includes(last(p))) r = 'zhī'; break;                     // 一只猫
+      case '行': if (p && ZH_COUNT.includes(last(p))) r = 'háng'; break;                    // 两行字
+      case '觉': if (p && (last(p) === '一' || p === '个')) r = 'jiào'; break;               // 睡了一觉
+      case '长': if (n && '得大出成高满胖'.includes(first(n)) && !(p && ZH_DEGREE.includes(last(p)))) r = 'zhǎng'; break;   // 长得, 长大
+      case '过':                                                                            // 见过, 说过: after a verb
+        if (p && isVerb(p) && !allIn(p, ZH_BEFORE_VERB)) r = 'guo';
+        break;
+      case '得':
+        if (n && '了到过着出知以'.includes(first(n))) break;                                  // 得了奖, 得到: dé
+        if (n && (!p || allIn(p, ZH_PRONOUNS) || allIn(p, '就也都还总只又可才非必们'))) r = 'děi';   // 他得去
+        else if (p) r = 'de';                                                               // 跑得快
+        break;
+      case '地':                                                                            // 慢慢地走, 长长地出了一口气
+        if (p && n && last(p) !== '的' && ([...p].length >= 2 || (i >= 2 && segs[i - 2].zh && segs[i - 2].text === p))) r = 'de';
+        break;
+      case '着': if (p && '不得'.includes(last(p))) r = 'zháo'; break;                        // 用不着, 睡得着
+      case '还': if (n && '钱书债款账清'.includes(first(n))) r = 'huán'; break;               // 还钱
+      case '为': {
+        // "to be / as": 以…为…, or straight after 称 视 改 定 列 评 选 封 化 转 分 变 成 作.
+        let yi = false;
+        for (let k = i - 1; k >= 0 && k >= i - 7 && segs[k].zh; k--) if (segs[k].text === '以') yi = true;
+        if (yi || (p && '称视改定列评选封化转分变成作名'.includes(last(p))) || (n && '首主止准例期限'.includes(n))) r = 'wéi';
+        break;
+      }
+      case '干':
+        if (p && ZH_DEGREE.includes(last(p))) r = 'gān';                                    // 很干
+        else if (n === '了' && [...p].length >= 2 && !isVerb(p) && !allIn(p, ZH_PRONOUNS)) r = 'gān';   // 衣服干了
+        break;
+      case '倒':
+        if (n && '在下'.includes(first(n))) r = 'dǎo';                                      // 倒在地上, 倒下
+        else if (n === '了' && !(n2 && '一两几杯点些水茶酒半'.includes(first(n2)))) r = 'dǎo';   // 倒了 (倒了一杯水 stays dào)
+        else if (p && '摔跌晕推绊撞累病昏滑栽'.includes(last(p))) r = 'dǎo';
+        break;
+      case '数':
+        if (n && ('了着一钱数到过清落'.includes(first(n)) || n === '不清')) r = 'shǔ';         // 数钱, 数了数
+        else if (p === '了' && i >= 2 && segs[i - 2].zh && segs[i - 2].text === '数') r = 'shǔ';
+        break;
+      case '中':
+        if (n === '了' && n2 && '奖毒枪弹计招标箭暑邪彩举'.includes(first(n2))) r = 'zhòng';     // 中了奖
+        else if (n && '奖毒枪弹计招标箭暑邪彩'.includes(n)) r = 'zhòng';
+        break;
+      case '种': if (n && '树花地菜田草瓜豆粮麦稻下着了过'.includes(first(n)) && !(p && (ZH_COUNT + '各何此').includes(last(p)))) r = 'zhòng'; break;   // 种树
+      case '背': if (n && '起回进'.includes(first(n))) r = 'bēi'; break;                      // 背起
+      case '空': if (p && ['有', '没', '没有', '抽', '得', '趁', '偷'].includes(p)) r = 'kòng'; break;   // 没空
+      case '重': if (n && !(p && ZH_DEGREE.includes(last(p))) && '来做写说开回启装建演看读走画拍播申温游逢返塑拾组设'.includes(first(n))) r = 'chóng'; break;   // 重来
+    }
+    if (r && fix[i] === undefined) fix[i] = r;
   }
   return fix;
 }
@@ -4715,8 +4847,10 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
         if (curWord.current !== next || !document.body.contains(next)) return;
         const r = next.getBoundingClientRect(), cs = getComputedStyle(document.body);
         const room = (parseInt(document.body.style.getPropertyValue('--wp-room'), 10) || 0) + (document.body.classList.contains('chapfoot-on') ? (parseInt(cs.getPropertyValue('--chapfoot-h'), 10) || 51) : 0);
-        const top = 80, bottom = window.innerHeight - room - 24;
-        if (r.bottom > bottom) window.scrollBy(0, r.bottom - bottom);
+        // Going down, the page starts to follow once the word passes the middle of what is
+        // visible above the panel, so the lines and translation under it stay in sight.
+        const top = 80, bottom = window.innerHeight - room - 24, mid = top + (bottom - top) / 2;
+        if (r.bottom > mid) window.scrollBy(0, r.bottom - mid);
         else if (r.top < top) window.scrollBy(0, r.top - top);
       }, 90);
     };
