@@ -3655,7 +3655,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
 }
 
 // -- Account screen - full page for sync ID management --------------------
-function AccountScreen({ onClose, onReset, onLogout, onExport, onDeleteAll, sessionSize, onSessionSize, masteryTarget, onMasteryTarget,
+function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDeleteAll, sessionSize, onSessionSize, masteryTarget, onMasteryTarget,
     theme, onSetTheme, customAccent, customBase, onSetCustomColors, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, hideFurigana, onToggleHideFurigana, hidePinyin, onToggleHidePinyin, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
   const [userId, setUserIdState] = React.useState(getUserId());
   const [input, setInput] = React.useState('');
@@ -4041,14 +4041,17 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onDeleteAll, sess
     React.createElement('div', { style: { height: 1, background: C.line, marginBottom: 24 } }),
     syncBlock,
 
-    onExport && React.createElement(React.Fragment, null,
+    (onExport || onExportZh) && React.createElement(React.Fragment, null,
       React.createElement('div', { style: { height: 1, background: C.line, marginBottom: 24 } }),
       React.createElement('div', { style: { fontSize: 14, color: C.ink, fontWeight: 600, marginBottom: 8 } }, 'Back up your words'),
       React.createElement('div', { style: { color: C.muted, fontSize: 13, marginBottom: 12, lineHeight: 1.6 } },
-        'Download all your words and sentences as a .json file. You can re-import it here or on another device anytime.'),
-      React.createElement('button', { onClick: onExport,
+        'Download your words with their sentences and study progress as a .json file, one file per language.'),
+      onExport && React.createElement('button', { onClick: onExport,
         style: { ...btn(C.card, C.accent), border: `1px solid ${C.accent}`, flex: 'unset', width: '100%' }
-      }, 'Export words (.json)')
+      }, 'Export Japanese words'),
+      onExportZh && React.createElement('button', { onClick: onExportZh,
+        style: { ...btn(C.card, C.accent), border: `1px solid ${C.accent}`, flex: 'unset', width: '100%', marginTop: onExport ? 8 : 0 }
+      }, 'Export Chinese words')
     ),
 
     onLogout && React.createElement(React.Fragment, null,
@@ -8478,18 +8481,21 @@ function App() {
     });
   };
   // Export all words in the app's own flat-JSON format (re-importable here).
-  const exportWords = () => {
-    if (!items || !items.length) return;
-    const out = items.map(it => ({
+  // One file per language (Japanese words, Chinese words), each word with its study progress.
+  const exportWordsOf = (list, name) => {
+    if (!list || !list.length) return;
+    const out = list.map(it => ({
       word: it.word, reading: it.reading || '',
       meanings: it.meanings || [],
       sentences: getSentences(it),
+      mastered: wordMastered(progress[it.id], masteryTarget),
+      progress: progress[it.id] || null,
     }));
     const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     const stamp = new Date().toISOString().slice(0, 10);
-    a.href = url; a.download = `kanji-words-${stamp}.json`;
+    a.href = url; a.download = `kanji-words-${name}-${stamp}.json`;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -8503,7 +8509,8 @@ function App() {
     React.createElement(ConfirmHost),
     React.createElement(AccountScreen, { onClose:()=>setShowAccount(false),
       onReset: items ? resetProgress : null, onLogout: items ? logout : null,
-      onExport: items ? exportWords : null, onDeleteAll: items ? deleteAll : null,
+      onExport: (items && items.length) ? () => exportWordsOf(items, 'japanese') : null,
+      onExportZh: zhWords.length ? () => exportWordsOf(zhWords, 'chinese') : null, onDeleteAll: items ? deleteAll : null,
       sessionSize, onSessionSize:setSessionSize,
       masteryTarget, onMasteryTarget:setMasteryTarget,
       theme, onSetTheme:setThemeMode, customAccent, customBase, onSetCustomColors:setCustomColors,
