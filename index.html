@@ -3527,6 +3527,9 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
   const [addingSentence, setAddingSentence] = useState(false);
   const [findingExamples, setFindingExamples] = useState(false);
   const [viewingTexts, setViewingTexts] = useState(false);
+  useBack(findingExamples, () => setFindingExamples(false));
+  useBack(viewingTexts, () => setViewingTexts(false));
+  useBack(!!charView, () => setCharView(null));
   const [expandSentences, setExpandSentences] = useState(false);
   const [newJa, setNewJa] = useState('');
   const [newEn, setNewEn] = useState('');
@@ -4288,7 +4291,10 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
   }, [eqOnly, items, eqReady, isZh]);
   const [showAdd, setShowAdd] = useState(false);
   const [showAddList, setShowAddList] = useState(false);
+  useBack(showAdd, () => setShowAdd(false));
+  useBack(showAddList, () => setShowAddList(false));
   const [editing, setEditing] = useState(() => { const id = _reopen.wordsSheetId; _reopen.wordsSheetId = null; return (id && items.find(it => it.id === id)) || null; });
+  useBack(!!editing, () => setEditing(null));
   React.useEffect(() => { _openNow.wordsSheetId = editing ? editing.id : null; return () => { _openNow.wordsSheetId = null; }; }, [editing]);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   // Tapping a sortable mode: switch to it, or flip direction if already on it.
@@ -4870,10 +4876,127 @@ function renderInline(text, renderRun, keyBase) {
   return runs.map((r, k) => renderRun(r.text, `${keyBase}-${k}`, r.bold, r.zh));
 }
 
+// ---- The phone's back gesture (and a browser's Back button) ----
+// The app is one page that redraws itself, so "back" would simply leave it. Each step in
+// (a popup or sheet opening, going down a level, switching tab) is therefore recorded as
+// a history entry with a way to undo it; going back undoes the latest one. When nothing
+// is left, the first back says "again to exit" and the second one leaves.
+// Each entry carries how many steps were open when it was made ("kd"), so if the browser
+// steps back over several entries at once everything above the one it lands on is undone.
+// (The browser must not move the page itself when stepping through these entries: each
+// screen puts its own scroll position back, see useScrollMemory.)
+try { history.scrollRestoration = 'manual'; } catch (e) {}
+const _backStack = [];                        // [{ close, pending }]
+const _BACK_SID = 's' + Date.now();           // this run of the app (older runs' entries are not ours)
+let _backLive = false, _backToastT = 0;
+function _backState(kd) { return { kd, sid: _BACK_SID }; }
+// Adding an entry is immediate but stepping back one is not, so the two are done strictly
+// in turn (closing two things and opening a third at once would otherwise land on the
+// wrong entry): a queue of 'push' / 'back', each 'back' waiting for the browser to finish.
+const _backOps = [];
+let _backApplied = 0, _backWait = false, _backWaitT = 0;
+function _backRun() {
+  while (!_backWait && _backOps.length) {
+    const op = _backOps.shift();
+    if (op === 'push') { _backApplied++; try { history.pushState(_backState(_backApplied), ''); } catch (e) {} }
+    else {
+      _backApplied = Math.max(0, _backApplied - 1);
+      _backWait = true;
+      clearTimeout(_backWaitT);
+      _backWaitT = setTimeout(() => { _backWait = false; _backRun(); }, 500);     // (in case the browser never answers)
+      try { history.back(); } catch (e) { _backWait = false; }
+    }
+  }
+}
+// Nothing is recorded before the first touch or key: browsers skip, on back, entries a
+// page adds before you have touched it. What was already open by then is recorded then.
+function backStart() {
+  if (_backLive) return;
+  _backLive = true;
+  try { history.pushState(_backState(0), ''); } catch (e) {}
+  _backStack.forEach(e => { if (e.pending) { e.pending = false; _backOps.push('push'); } });
+  _backRun();
+}
+window.addEventListener('pointerdown', backStart, true);
+window.addEventListener('keydown', backStart, true);
+function backPush(close) {
+  const e = { close, pending: !_backLive };
+  _backStack.push(e);
+  if (_backLive) { _backOps.push('push'); _backRun(); }
+  return e;
+}
+// Closed on screen (an X, a Back link): take its entry out again.
+function backDrop(e) {
+  const i = _backStack.indexOf(e);
+  if (i < 0) return;                           // already undone by going back
+  _backStack.splice(i, 1);
+  if (!e.pending) { _backOps.push('back'); _backRun(); }
+}
+function backToast(on) {
+  let el = document.getElementById('back-toast');
+  if (!on) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'back-toast'; document.body.appendChild(el); }
+  el.textContent = 'Swipe back again to exit';
+  el.style.cssText = `position:fixed;left:50%;bottom:72px;transform:translateX(-50%);z-index:999;background:${C.ink};color:${C.paper};` +
+    'font-size:13px;padding:9px 16px;border-radius:999px;pointer-events:none;white-space:nowrap;box-shadow:0 2px 10px rgba(0,0,0,.25)';
+}
+window.addEventListener('popstate', (ev) => {
+  // One of our own steps back finishing: carry on with the queue.
+  if (_backWait) { _backWait = false; clearTimeout(_backWaitT); _backRun(); return; }
+  const st = ev.state, ours = !!(st && st.sid === _BACK_SID);
+  const target = ours ? (st.kd || 0) : 0;
+  _backApplied = target;
+  while (_backStack.length > target) { const e = _backStack.pop(); try { e.close(); } catch (err) {} }
+  if (ours) return;
+  // Past the app's first screen: say so, and unless back comes again soon, stay.
+  backToast(true);
+  clearTimeout(_backToastT);
+  _backToastT = setTimeout(() => { backToast(false); try { history.pushState(_backState(0), ''); } catch (e) {} }, 2200);
+});
+// "While this is open, going back closes it."
+function useBack(open, close) {
+  const ref = React.useRef(close); ref.current = close;
+  React.useEffect(() => {
+    if (!open) return;
+    const e = backPush(() => ref.current());
+    return () => backDrop(e);
+  }, [!!open]);
+}
+
+// ---- Each screen keeps its own place ----
+// The app is one scrolling page whose content is swapped, so the scroll position used to
+// carry over from one tab to the next. Now every screen (a tab, and inside it the shelf, a
+// book's page, the library, each saved text...) remembers how far down it was, and is put
+// back there when you return. A screen seen for the first time starts at the top. Kept only
+// while the app is running. (A book chapter has its own way of remembering: key = null.)
+const _scrollMem = {};
+let _scrollSkip = false;      // the next screen sets its own position (back to a chapter's row, return from the dictionary)
+function useScrollMemory(key) {
+  React.useLayoutEffect(() => {
+    if (!key) return;
+    const skip = _scrollSkip; _scrollSkip = false;
+    const y = _scrollMem[key] || 0;
+    let timers = [];
+    const stop = () => { timers.forEach(clearTimeout); timers = []; };
+    // The page may still be filling in, so try a few times; stop as soon as you scroll yourself.
+    if (!skip) timers = [0, 60, 200, 450].map(ms => setTimeout(() => { if (Math.abs(window.scrollY - y) > 2) window.scrollTo(0, y); }, ms));
+    const onScroll = () => { if (!timers.length || skip) _scrollMem[key] = window.scrollY; };
+    const settle = setTimeout(() => { timers = []; _scrollMem[key] = window.scrollY; }, 500);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    ['wheel', 'touchstart', 'keydown'].forEach(ev => window.addEventListener(ev, stop, { passive: true }));
+    return () => {
+      stop(); clearTimeout(settle);
+      window.removeEventListener('scroll', onScroll);
+      ['wheel', 'touchstart', 'keydown'].forEach(ev => window.removeEventListener(ev, stop));
+    };
+  }, [key]);
+}
+
 let _furiFloat = null;   // the show-readings button pulled out of its bar: where it is (until the app is closed)
 function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin, gap, blockExtra, sentenceFor, barZ, sideUnder, wideRead }) {
   const BASE = baseSize || 18;  // base font size; headings scale from it
   const [zhEntry, setZhEntry] = React.useState(() => { const e = _reopen.readZh; _reopen.readZh = null; return e; }); // tapped Chinese word
+  useBack(!!zhEntry, () => setZhEntry(null));
   React.useEffect(() => { _openNow.readZh = zhEntry; return () => { _openNow.readZh = null; }; }, [zhEntry]);
   const [tocOpen, setTocOpen] = React.useState(false); // Contents collapsed by default
   const [furiHeld, setFuriHeld] = React.useState(false); // reveal readings while held/space
@@ -5278,12 +5401,13 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
         userSelect: 'none', WebkitUserSelect: 'none', MozUserSelect: 'none', msUserSelect: 'none',
         WebkitTouchCallout: 'none', WebkitTapHighlightColor: 'transparent', touchAction: 'none',
         fontSize: 14, fontWeight: 600, transition: 'background .12s, color .12s',
-        background: furiHeld ? C.accent : C.paperDark, color: furiHeld ? '#fff' : C.ink,
+        // Filled in the theme colour at rest; while held it goes pale (the two used to be the other way round).
+        background: furiHeld ? C.paperDark : C.accent, color: furiHeld ? C.ink : bestText(C.accent),
         ...(furiFloat
           ? { left: furiFloat.x - 22, top: furiFloat.y - 22, width: 44, height: 44, borderRadius: '50%', boxSizing: 'border-box',
               border: `1px solid ${C.line}`, boxShadow: '0 2px 8px rgba(0,0,0,0.18)' }
           : { left: 0, right: 0, bottom: 0, padding: 13, borderTop: `1px solid ${C.line}` }) } },
-      React.createElement('span', { style: { fontSize: furiFloat ? 17 : 14, color: furiHeld ? '#fff' : C.gold } }, barIcon),
+      React.createElement('span', { style: { fontSize: furiFloat ? 17 : 14, color: furiHeld ? C.gold : bestText(C.accent) } }, barIcon),
       !furiFloat && React.createElement('span', null, 'Hold to show ' + barLabel)
     ),
     zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict, wide: wideBox(),
@@ -5340,6 +5464,9 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
   React.useEffect(() => { if (view === 'item' && openId && onTextOpened && library.some(it => it.id === openId)) onTextOpened(openId); }, [view, openId]);
   const [showSave, setShowSave] = useState(false);
   const [editing, setEditing] = useState(false);
+  // Going back: a saved text -> the library -> the Texts home.
+  useBack(view !== 'read', () => setView('read'));
+  useBack(view === 'item', () => setView('library'));
   const [eTitle, setETitle] = useState('');
   const [eTopic, setETopic] = useState('');
   const [eText, setEText] = useState('');
@@ -6616,6 +6743,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const [notes, setNotes] = React.useState({});
   const notesRef = React.useRef({});
   const [noteEdit, setNoteEdit] = React.useState(null);   // { i, text } while the note box is open
+  useBack(!!noteEdit, () => setNoteEdit(null));
   const [noteOpen, setNoteOpen] = React.useState(-1);     // notes list: the note whose Edit / Go to paragraph links show
   const bookRef = React.useRef(book); bookRef.current = book;
   // The book page shows how many notes each chapter has; keep that number right.
@@ -7504,6 +7632,16 @@ function BooksMode({ readerProps, onStudyFromText }) {
   // Back from a result: the list is where you left it.
   useEffect(() => { if (search && search.open && searchBox.current) searchBox.current.scrollTop = searchScroll.current; }, [!!(search && search.open)]);
   const [listOpen, setListOpen] = useState(null);   // 'notes' (every note in the book) | 'marks' (bookmarked chapters)
+  // Going back: the sheets on the book page; a chapter -> its book -> the shelf.
+  const chapBackRef = React.useRef(() => {}), orgBackRef = React.useRef(() => {});
+  useScrollMemory((nav.view === 'shelf' || nav.view === 'book') ? `books:${nav.view}:${nav.bookId || ''}` : null);
+  useBack(nav.view !== 'shelf', () => setNav({ view: 'shelf', bookId: null, ch: 0 }));
+  useBack(nav.view === 'chapter' || (nav.view === 'organise' && nav.from === 'chapter'), () => chapBackRef.current());
+  useBack(nav.view === 'organise', () => orgBackRef.current());
+  useBack(!!(search && search.open), () => setSearch(x => x ? { ...x, open: false } : x));
+  useBack(!!listOpen, () => setListOpen(null));
+  useBack(notesFor != null, () => setNotesFor(null));
+  useBack(!!bookEdit, () => setBookEdit(null));
   useEffect(() => { if (!listOpen) return; scrollLock(true); return () => scrollLock(false); }, [listOpen]);
   // Export (Edit book): the English-only export needs every paragraph machine-translated.
   const [mtlCov, setMtlCov] = useState(null);       // { id, done, total } for the book being edited
@@ -7550,12 +7688,10 @@ function BooksMode({ readerProps, onStudyFromText }) {
   const note = (busy || error) && React.createElement('div', { style: { fontSize: 12, textAlign: 'center', color: error ? C.wrong : C.muted } }, busy || error);
 
   if (nav.view === 'chapter' && book) {
-    return React.createElement(BookChapter, { key: book.id + ':' + nav.ch, book, ch: nav.ch, readerProps, onStudyFromText,
-      // Back to the book page, at the chapter you were just reading rather than the top.
-      backLabel: nav.from === 'search' ? '← Back to search' : undefined,
-      found: (nav.from === 'search' && nav.hit && nav.hit.ch === nav.ch) ? nav.hit : undefined,
-      onBack: () => {
+    // Back to the book page, at the chapter you were just reading rather than the top.
+    const chapterBack = () => {
         const c = nav.ch;
+        _scrollSkip = true;     // the book page is put at this chapter's row (below), not where it was
         setNav({ view: 'book', bookId: book.id, ch: c }); window.scrollTo(0, 0);
         // Came here from a search result: back to the search, as it was.
         if (nav.from === 'search') { setSearch(s => (s && s.bookId === book.id) ? { ...s, open: true } : s); return; }
@@ -7567,7 +7703,12 @@ function BooksMode({ readerProps, onStudyFromText }) {
           done = true;
           window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3));
         }, ms));
-      },
+    };
+    chapBackRef.current = chapterBack;
+    return React.createElement(BookChapter, { key: book.id + ':' + nav.ch, book, ch: nav.ch, readerProps, onStudyFromText,
+      backLabel: nav.from === 'search' ? '← Back to search' : undefined,
+      found: (nav.from === 'search' && nav.hit && nav.hit.ch === nav.ch) ? nav.hit : undefined,
+      onBack: chapterBack,
       onGo: (to) => { if (nav.from === 'search') { setPos(book.id, to, 0); setNav({ view: 'chapter', bookId: book.id, ch: to, from: 'search', hit: nav.hit }); window.scrollTo(0, 0); } else openChapter(book, to); },
       onPos: (ch, para) => setPos(book.id, ch, para),
       onPatch: (patch) => patchBook(book.id, patch),
@@ -7576,6 +7717,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
 
   if (nav.view === 'organise' && book && book.tr) {
     const back = () => { setNav({ view: nav.from === 'chapter' ? 'chapter' : 'book', bookId: book.id, ch: nav.ch }); window.scrollTo(0, 0); };
+    orgBackRef.current = back;
     return React.createElement(BookOrganise, { book, busy, onBack: back,
       onGroups: (g) => patchBook(book.id, { trGroups: g }),
       onAuto: () => autoGroups(book),
@@ -7827,6 +7969,7 @@ function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search
   const search = searchProp !== undefined ? searchProp : searchLocal;
   const setSearch = setSearchProp || setSearchLocal;
   const [selected, setSelected] = useState(null);
+  useScrollMemory(selected ? null : 'kanji:grid');
   const [wordsLang, setWordsLang] = useState('all');  // "Words with" filter: all | ja | zh
   const [cedReady, setCedReady] = useState(!!cedictData);
   React.useEffect(() => { if (!cedictData) initCedict().then(() => setCedReady(true)); }, []);
@@ -8216,6 +8359,7 @@ function App() {
       if (r.zhTap) setZhTap(r.zhTap);
       // The page grows as the text renders, so retry until the position is reached.
       const y = r.scrollY || 0;
+      _scrollSkip = true;
       [0, 60, 150, 300, 600, 1000].forEach(ms => setTimeout(() => { if (Math.abs(window.scrollY - y) > 2) window.scrollTo(0, y); }, ms));
       dictReturnRef.current = null;
     } else { setMode('read'); }
@@ -8680,6 +8824,28 @@ function App() {
   // The 中 / 日 tag on a word: open the same word's entry in the other list, the way tapping
   // it in that list would.
   const [pairSheet, setPairSheet] = useState(null);
+  // Going back: close what is open on top...
+  useBack(!!wordPopup, () => setWordPopup(null));
+  useBack(!!kanjiPopup, () => setKanjiPopup(null));
+  useBack(!!zhTap, () => setZhTap(null));
+  useBack(!!editWordTarget, () => setEditWordTarget(null));
+  useBack(!!pairSheet, () => setPairSheet(null));
+  useBack(!!showAccount, () => setShowAccount(false));
+  // ...and, when nothing is, return to the tab you were on before.
+  const tabKey = mode === 'read' ? readTab : mode;
+  // Each screen's own scroll position (Books and the Dictionary keep theirs inside).
+  useScrollMemory(mode === 'read' ? (readTab === 'texts' ? `texts:${readView}:${readView === 'item' ? (readOpenId || '') : ''}` : null)
+    : mode === 'words' ? `words:${wordsTabLang}` : mode === 'kanji' ? null : mode);
+  const prevTabRef = React.useRef(tabKey), tabBackRef = React.useRef(false);
+  useEffect(() => {
+    const prev = prevTabRef.current; prevTabRef.current = tabKey;
+    if (prev === tabKey) return;
+    if (tabBackRef.current) { tabBackRef.current = false; return; }
+    backPush(() => {
+      tabBackRef.current = true;
+      if (prev === 'texts' || prev === 'books') { setReadTab(prev); setMode('read'); } else setMode(prev);
+    });
+  }, [tabKey]);
   // Open one of the saved texts (from "View texts" on a word).
   const openSavedText = (textId) => { setReadOpenId(textId); setReadView('item'); setReadTab('texts'); setMode('read'); };
   const openPair = (item) => {
