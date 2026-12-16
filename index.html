@@ -851,7 +851,29 @@ let _wordStatusAll = null, _zhStatusAll = null;
 // Words that got into a list through pairing (added because the same word was added in the
 // other language: "via"). In texts their underline is solid, in its own colour (pairUnderline).
 let _pairedJa = new Set(), _pairedZh = new Set();
+// The other half of each pair: the word you saved yourself, whose counterpart was added for it.
+let _pairMateJa = new Set(), _pairMateZh = new Set();
 const wordVia = (it) => (it && it.via) || null;
+// A word that is the same word in both languages gets the pair underline, saved or not:
+// two characters or more, matched by the same strict rule that decides what gets added
+// as a counterpart. Saved pairs count whatever their length.
+const _sharedZh = new Map(), _sharedJa = new Map();
+function zhIsShared(w) {
+  if (!w) return false;
+  if (_pairedZh.has(w)) return true;
+  if (!jmdictIndex || !cedictData || [...w].length < 2) return false;
+  let v = _sharedZh.get(w);
+  if (v === undefined) { v = !!jaEquivalentOf(w, (_cedictEntry(w) || {}).trad, true); _sharedZh.set(w, v); }
+  return v;
+}
+function jaIsShared(w) {
+  if (!w) return false;
+  if (_pairedJa.has(w)) return true;
+  if (!cedictData || [...w].length < 2 || ![...w].every(isHanChar)) return false;
+  let v = _sharedJa.get(w);
+  if (v === undefined) { v = !!zhEquivalentOf(w, true); _sharedJa.set(w, v); }
+  return v;
+}
 // What is open right now (read when leaving for the Dictionary) and what to
 // reopen when coming back from it, so you land exactly where you left.
 let _openNow = { readZh: null, wordsSheetId: null };
@@ -2614,7 +2636,7 @@ function TappableSentence({ sentence, onTapWord, furigana = true, statusMap }) {
       return React.createElement('span', {
         key: i, className: tokenStatus(t, _wordStatusAll) === 'mastered' ? 'tw tw-m' : 'tw',
         onClick: () => onTapWord(t),
-        style: { cursor: 'pointer', borderBottom: (_pairedJa.has(t.basic) || _pairedJa.has(t.surface)) ? `1px solid ${pairUnderline()}` : `1px dotted ${C.gold}`, paddingBottom: 1,
+        style: { cursor: 'pointer', borderBottom: `1px dotted ${(jaIsShared(t.basic) || jaIsShared(t.surface)) ? pairUnderline() : C.gold}`, paddingBottom: 1,
           ...(stColor ? { color: stColor } : {}) }
       }, hasFuri
         ? React.createElement('ruby', null, t.surface,
@@ -2663,7 +2685,7 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
       // Optional status colour (in-list / studying / mastered), as for Japanese words.
       const st = _zhStatusMap ? _zhStatusMap[s.text] : null;
       const twCls = (_zhStatusAll && _zhStatusAll[s.text] === 'mastered') ? 'tw tw-m' : 'tw';
-      const wordStyle = { cursor: 'pointer', borderBottom: _pairedZh.has(s.text) ? `1px solid ${pairUnderline()}` : `1px dotted ${zhUnderline()}`, paddingBottom: 1, ...(st ? { color: C[STATUS_COLOR_KEY[st]] } : {}) };
+      const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${zhIsShared(s.text) ? pairUnderline() : zhUnderline()}`, paddingBottom: 1, ...(st ? { color: C[STATUS_COLOR_KEY[st]] } : {}) };
       // In saved texts, show the word's pinyin above it as a ruby (tone marks from
       // CC-CEDICT). Visibility is governed by CSS, exactly like Japanese furigana.
       const py = pinyin && entry && entry.pinyin ? (fixes[i] || entry.pinyin) : null;
@@ -7335,7 +7357,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       ? React.createElement('input', { value: eTitle, onChange: e => setETitle(e.target.value), autoComplete: 'off', spellCheck: false,
           style: { width: '100%', fontSize: 15, fontWeight: 600, color: C.ink, background: C.card, border: `1px solid ${C.line}`,
             borderRadius: 6, padding: '6px 8px', outline: 'none', boxSizing: 'border-box' } })
-      : React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink } }, book.chapters[ch]),
+      : React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink, textAlign: 'center' } }, book.chapters[ch]),
     (editing && trInfo) && trInfo.el,
     paras === undefined
       ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13 } }, 'Loading…')
@@ -8601,8 +8623,8 @@ function App() {
   React.useEffect(() => {
     _wordStatusAll = buildWordStatusMap(items || [], progress, masteryTarget);
     _zhStatusAll = buildWordStatusMap(zhWords, progress, masteryTarget);
-    _pairedJa = new Set((items || []).filter(wordVia).map(it => it.word));
-    _pairedZh = new Set((zhWords || []).filter(wordVia).map(it => it.word));
+    _pairedJa = new Set([...(items || []).filter(wordVia).map(it => it.word), ..._pairMateJa]);
+    _pairedZh = new Set([...(zhWords || []).filter(wordVia).map(it => it.word), ..._pairMateZh]);
     _wordStatusMap = colorWords ? _wordStatusAll : null;
     _zhStatusMap = colorWords ? _zhStatusAll : null;
   }, [colorWords, items, zhWords, progress, masteryTarget]);
@@ -8981,6 +9003,43 @@ function App() {
       if (target) setPairSheet(target);
     });
   };
+  // The pair underline needs both dictionaries: draw the texts again once they are in.
+  useEffect(() => { Promise.all([initCedict(), initDictionary()]).then(() => setPaneTick(n => n + 1)).catch(() => {}); }, []);
+  // Both halves of a pair get the pair underline: the added word says so itself (via); the
+  // word it was added for is found here, through the dictionaries, when the lists change.
+  useEffect(() => {
+    const ja = items || [], zh = zhWords || [];
+    if (!ja.some(wordVia) && !zh.some(wordVia)) {
+      if (_pairMateJa.size || _pairMateZh.size) { _pairMateJa = new Set(); _pairMateZh = new Set(); }
+      return;
+    }
+    let alive = true;
+    Promise.all([initCedict(), initDictionary()]).then(() => {
+      if (!alive) return;
+      const jaAll = new Set(ja.map(x => x.word)), zhAll = new Set(zh.map(x => x.word));
+      const jaVia = new Set(ja.filter(wordVia).map(x => x.word)), zhVia = new Set(zh.filter(wordVia).map(x => x.word));
+      const mJa = new Set(), mZh = new Set();
+      zh.forEach(w => {
+        const j = jaEquivalentOf(w.word, (_cedictEntry(w.word) || {}).trad);
+        if (!j || !jaAll.has(j.word)) return;
+        if (jaVia.has(j.word)) mZh.add(w.word);          // its Japanese word was added for it
+        if (wordVia(w)) mJa.add(j.word);                  // it was added for that Japanese word
+      });
+      ja.forEach(w => {
+        const e = zhEquivalentOf(w.word);
+        if (!e || !zhAll.has(e.simp)) return;
+        if (zhVia.has(e.simp)) mJa.add(w.word);
+        if (wordVia(w)) mZh.add(e.simp);
+      });
+      const same = (a, b) => a.size === b.size && [...a].every(x => b.has(x));
+      if (same(mJa, _pairMateJa) && same(mZh, _pairMateZh)) return;
+      _pairMateJa = mJa; _pairMateZh = mZh;
+      _pairedJa = new Set([...ja.filter(wordVia).map(it => it.word), ...mJa]);
+      _pairedZh = new Set([...zh.filter(wordVia).map(it => it.word), ...mZh]);
+      setPaneTick(n => n + 1);                           // draw the texts again
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [items, zhWords]);
   // Once on each device: the Chinese words saved before pairing existed get their Japanese
   // counterparts too (the first time the Words tab is opened after the update).
   useEffect(() => {
