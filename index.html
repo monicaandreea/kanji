@@ -495,6 +495,8 @@ function loadReadSize() {
 }
 // -- Read tab: saved library + unsaved history --------------------------------
 const LIBRARY_KEY = "kanji-read-library-v1";  // synced: [{id,title,topic,text,ts}]
+const LIB_OPENED_KEY = "kanji-read-opened-v1"; // synced: { textId: when it was last opened } (kept apart so opening a text does not re-upload the texts)
+const LIB_SORT_KEY = "kanji-lib-sort";         // this device: library order, 'added' | 'opened'
 const HISTORY_KEY = "kanji-read-history-v1";  // synced: [{id,text,ts}]
 const HISTORY_N_KEY = "kanji-history-n";      // how many history entries to keep
 const HISTORY_MODE_KEY = "kanji-history-mode"; // 'all' | 'long' | 'off'
@@ -5330,7 +5332,12 @@ function ReadSaveDialog({ topics, initial, onCancel, onSave }) {
 function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
     library, history, historyN, onSaveToLibrary, onUpdateLibrary, onDeleteLibrary,
     onDeleteHistory, onClearHistory, onLoadFromHistory, onPushHistory, onStudyFromText, onOpenDict, inUserDict, baseSize, wideRead, hideFurigana, hidePinyin,
-    view, setView, openId, setOpenId, topicFilter, setTopicFilter }) {
+    view, setView, openId, setOpenId, topicFilter, setTopicFilter, libOpened, onTextOpened }) {
+  // Library order: newest added first, or most recently opened first (kept on this device).
+  const [libSort, setLibSortState] = useState(() => { try { return localStorage.getItem(LIB_SORT_KEY) === 'opened' ? 'opened' : 'added'; } catch (e) { return 'added'; } });
+  const setLibSort = (v) => { setLibSortState(v); try { localStorage.setItem(LIB_SORT_KEY, v); } catch (e) {} };
+  // Opening a saved text records the time.
+  React.useEffect(() => { if (view === 'item' && openId && onTextOpened && library.some(it => it.id === openId)) onTextOpened(openId); }, [view, openId]);
   const [showSave, setShowSave] = useState(false);
   const [editing, setEditing] = useState(false);
   const [eTitle, setETitle] = useState('');
@@ -5480,7 +5487,18 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
 
   // -- Library -----------------------------------------------------------
   if (view === 'library') {
-    const shown = topicFilter ? library.filter(it => it.topic === topicFilter) : library;
+    const readFill = (C.paperDark || '').toLowerCase() !== (C.card || '').toLowerCase() ? C.paperDark : C.paper;
+    const opened = libOpened || {};
+    const byAdded = (a, b) => (b.it.ts || 0) - (a.it.ts || 0) || a.k - b.k;
+    const shown = (topicFilter ? library.filter(it => it.topic === topicFilter) : library)
+      .map((it, k) => ({ it, k }))
+      // Last opened: the ones never opened come after, newest added first.
+      .sort(libSort === 'opened' ? ((a, b) => (opened[b.it.id] || 0) - (opened[a.it.id] || 0) || byAdded(a, b)) : byAdded)
+      .map(x => x.it);
+    const sortHalf = (key, icon, title) => React.createElement('button', { key, title, onClick: () => setLibSort(key),
+      style: { border: 'none', cursor: 'pointer', padding: '4px 9px', display: 'inline-flex', alignItems: 'center',
+        background: libSort === key ? `color-mix(in srgb, ${C.accent} 22%, transparent)` : 'transparent',
+        color: libSort === key ? C.accent : C.muted } }, icon);
     const chip = (label, on, onClick) => React.createElement('button', { key: label, onClick,
       style: { background: on ? C.accent : C.card, color: on ? bestText(C.accent) : C.muted,
         border: `1px solid ${on ? C.accent : C.line}`, borderRadius: 999, padding: '4px 10px',
@@ -5489,6 +5507,9 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
       backLink(() => setView('read')),
       React.createElement('div', { style: { fontSize: 15, fontWeight: 700, color: C.ink } }, 'Library'),
       library.length > 0 && React.createElement('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+        React.createElement('div', { key: 'sort', style: { display: 'inline-flex', border: `1px solid ${C.line}`, borderRadius: 999, overflow: 'hidden', background: C.card } },
+          sortHalf('added', React.createElement(CalendarPlusIcon, { size: 14 }), 'Newest added first'),
+          sortHalf('opened', React.createElement(ClockIcon, { size: 14 }), 'Last opened first')),
         chip(`All ${library.length}`, !topicFilter, () => setTopicFilter(null)),
         topics.map(t => chip(`${t.name} ${t.count}`, topicFilter === t.name, () => setTopicFilter(t.name)))
       ),
@@ -5498,7 +5519,9 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
         : React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
             shown.map(it => React.createElement('div', { key: it.id,
               onClick: () => { setOpenId(it.id); setEditing(false); setView('item'); },
-              style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 8,
+              // A text marked as read sits back: the darker paper colour, or the page's own colour
+              // in themes where rows already use that darker colour.
+              style: { background: it.read ? readFill : C.card, border: `1px solid ${C.line}`, borderRadius: 8,
                 padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
               React.createElement('div', { style: { flex: 1, minWidth: 0 } },
                 React.createElement('div', { style: { fontSize: 14, fontWeight: 600, color: C.ink,
@@ -5506,7 +5529,7 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
                 React.createElement('div', { style: { fontSize: 11, color: C.muted, marginTop: 3,
                   whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, it.text)
               ),
-              it.topic && React.createElement('span', { style: { background: C.paperDark, color: C.ink,
+              it.topic && React.createElement('span', { style: { background: (it.read && readFill === C.paperDark) ? C.card : C.paperDark, color: C.ink,
                 fontSize: 10, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap', flexShrink: 0 } }, it.topic)
             ))
           )
@@ -5618,6 +5641,11 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
                 background: C.card, color: C.ink } })
           )
         : React.createElement(ProcessedText, { paras: toParas(openItem.text), onTapWord, onOpenDict, inUserDict, baseSize, showContents: true, hideFurigana, hidePinyin }),
+      // At the very end: mark the text as read (quiet, like Skip in Study). A read text is
+      // drawn a little set back in the library list. Tap again to undo.
+      !editing && React.createElement('div', { onClick: () => onUpdateLibrary(openItem.id, { read: !openItem.read }),
+        style: { textAlign: 'center', fontSize: 13, color: C.muted, cursor: 'pointer', padding: '4px 0 8px' } },
+        openItem.read ? 'Mark as unread' : 'Mark as read'),
       showExport && React.createElement('div', {
         onClick: () => setShowExport(false),
         style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340,
@@ -5734,6 +5762,18 @@ function NoteIcon({ size, written }) {
     written && React.createElement('path', { d: 'M7.5 8.5h9M7.5 12.5h6', strokeWidth: 1.6 }));
 }
 // "Add a note": shown on a paragraph that has no note yet.
+// Library order switch: by when a text was added (calendar) or last opened (clock).
+function CalendarPlusIcon({ size }) {
+  return React.createElement('svg', { width: size || 14, height: size || 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
+    React.createElement('path', { d: 'M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM8 3v4M16 3v4M4 10h16M12 13v5M9.5 15.5h5' }));
+}
+function ClockIcon({ size }) {
+  return React.createElement('svg', { width: size || 14, height: size || 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
+    React.createElement('circle', { cx: 12, cy: 12, r: 8.5 }),
+    React.createElement('path', { d: 'M12 7.5V12l3 2' }));
+}
 function PlusIcon({ size }) {
   return React.createElement('svg', { width: size || 15, height: size || 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     strokeWidth: 2, strokeLinecap: 'round', style: { display: 'block' }, 'aria-hidden': true },
@@ -8184,6 +8224,24 @@ function App() {
     setHistory(prev => { const next = prev.slice(0, n); storageSet(HISTORY_KEY, next); return next; }); };
   const setHistoryMode = (m) => { setHistoryModeState(m); try { localStorage.setItem(HISTORY_MODE_KEY, m); } catch {} };
   const saveLibrary = (next) => { setLibrary(next); storageSet(LIBRARY_KEY, next); };
+  // When each saved text was last opened (for the library's "last opened" order).
+  const [libOpened, setLibOpened] = useState(() => { const v = localGet(LIB_OPENED_KEY); return (v && typeof v === 'object') ? v : {}; });
+  const mergeOpened = (a, b) => { const out = { ...(a || {}) }; Object.keys(b || {}).forEach(k => { if (!(out[k] >= b[k])) out[k] = b[k]; }); return out; };
+  useEffect(() => { storageGetPullOnly(LIB_OPENED_KEY).then(v => { if (v && typeof v === 'object') setLibOpened(prev => mergeOpened(prev, v)); }).catch(() => {}); }, []);
+  const markTextOpened = (id) => {
+    const now = Date.now();
+    setLibOpened(prev => ({ ...prev, [id]: now }));
+    // Take in what the other device recorded first, so neither overwrites the other.
+    storageGetPullOnly(LIB_OPENED_KEY).catch(() => null).then(remote => {
+      setLibOpened(prev => {
+        const merged = mergeOpened(mergeOpened((remote && typeof remote === 'object') ? remote : {}, prev), { [id]: now });
+        const ids = new Set(library.map(t => t.id)), kept = {};
+        Object.keys(merged).forEach(k => { if (ids.has(k)) kept[k] = merged[k]; });   // forget deleted texts
+        storageSet(LIB_OPENED_KEY, kept);
+        return kept;
+      });
+    });
+  };
   const saveHistory = (next) => { setHistory(next); storageSet(HISTORY_KEY, next); };
 
   // Keep the latest version of a text in history (called before clearing).
@@ -8968,7 +9026,7 @@ function App() {
         return React.createElement(React.Fragment, null,
           React.createElement(ReadMode, { onTapWord:setWordPopup,
         raw:readRaw, setRaw:setReadRaw, processed:readProcessed, setProcessed:setReadProcessed,
-        library, history, historyN,
+        library, history, historyN, libOpened, onTextOpened:markTextOpened,
         onSaveToLibrary:saveToLibrary, onUpdateLibrary:updateLibrary, onDeleteLibrary:deleteLibrary,
         onDeleteHistory:deleteHistory, onClearHistory:clearHistory,
         onLoadFromHistory:loadFromHistory, onPushHistory:pushHistory, onStudyFromText:studyFromText, onOpenDict:openDictionaryFor, inUserDict, baseSize:readSize, wideRead, hideFurigana, hidePinyin,
