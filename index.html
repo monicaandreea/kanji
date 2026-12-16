@@ -2211,19 +2211,21 @@ function xrefLookupKey(displayStr) {
 }
 
 // Collapsible dropdown section (starts collapsed)
-function Collapsible({ title, count, children }) {
-  const [open, setOpen] = React.useState(false);
-  return React.createElement('div', { style: { marginTop: 12, border: `1px solid ${C.line}`, borderRadius: 8, overflow: 'hidden' } },
-    React.createElement('button', {
+// An expandable section, in the style of the Contents block in Texts: one filled, rounded
+// block with a quiet header row and a › that turns down when it is open.
+function Collapsible({ title, count, children, defaultOpen }) {
+  const [open, setOpen] = React.useState(!!defaultOpen);
+  return React.createElement('div', { style: { marginTop: 12, background: C.paperDark, borderRadius: 14, padding: 4 } },
+    React.createElement('div', {
       onClick: () => setOpen(o => !o),
-      style: { width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        background: C.paperDark, border: 'none', padding: '10px 12px', cursor: 'pointer',
-        fontSize: 13, fontWeight: 600, color: C.ink, textAlign: 'left' }
+      style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', userSelect: 'none',
+        padding: '7px 10px', fontSize: 12, color: C.muted, fontWeight: 600 }
     },
-      React.createElement('span', null, title, count != null ? React.createElement('span', { style: { color: C.muted, fontWeight: 400 } }, ` (${count})`) : null),
-      React.createElement('span', { style: { color: C.muted, fontSize: 12 } }, open ? '▲' : '▼')
+      React.createElement('span', null, title, count != null ? ` (${count})` : null),
+      React.createElement('span', { style: { fontSize: 11, color: C.muted, marginLeft: 'auto',
+        display: 'inline-block', transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '›')
     ),
-    open && React.createElement('div', { style: { padding: '12px', fontSize: 13, color: C.ink } }, children)
+    open && React.createElement('div', { style: { padding: '4px 10px 8px', fontSize: 13, color: C.ink } }, children)
   );
 }
 
@@ -2416,7 +2418,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
             React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
               info.related.map((r, i) => React.createElement('button', { key: i,
                 onClick: () => { const k = xrefLookupKey(r); if (k) setOverride({ basic: k, surface: k }); },
-                style: { background: C.paperDark, border: `1px solid ${C.line}`, borderRadius: 6,
+                style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6,
                   padding: '4px 10px', fontSize: 13, color: C.gold, cursor: 'pointer' } }, r))
             )
           ),
@@ -2425,7 +2427,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
             React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
               info.antonym.map((r, i) => React.createElement('button', { key: i,
                 onClick: () => { const k = xrefLookupKey(r); if (k) setOverride({ basic: k, surface: k }); },
-                style: { background: C.paperDark, border: `1px solid ${C.line}`, borderRadius: 6,
+                style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6,
                   padding: '4px 10px', fontSize: 13, color: C.gold, cursor: 'pointer' } }, r))
             )
           )
@@ -3515,6 +3517,9 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
   };
   // Local copy of sentences so newly-added ones show immediately without closing
   const [localSentences, setLocalSentences] = useState(isEdit ? getSentences(editItem) : []);
+  // The sentences bar in the word's sheet starts closed; it opens by itself when the word
+  // gets its first sentence (so you see it arrive).
+  const [sentOpenFirst, setSentOpenFirst] = useState(false);
   const [addingSentence, setAddingSentence] = useState(false);
   const [findingExamples, setFindingExamples] = useState(false);
   const [viewingTexts, setViewingTexts] = useState(false);
@@ -3610,11 +3615,11 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
 
   // Sentence list - `readOnly` hides the ✕ remove buttons and the add-sentence
   // control (used in the quick-view panel; edit mode passes readOnly=false).
-  const renderSentences = (readOnly) => {
-   const collapsible = readOnly && localSentences.length > 2;
+  const renderSentences = (readOnly, all) => {
+   const collapsible = readOnly && !all && localSentences.length > 2;
    const visible = (collapsible && !expandSentences) ? localSentences.slice(0, 2) : localSentences;
    return React.createElement('div', null,
-    localSentences.length > 0 && React.createElement('div', { style:{ background:C.paperDark, borderRadius:8, padding:'12px 14px', marginBottom: readOnly ? 0 : 10 } },
+    localSentences.length > 0 && React.createElement('div', { style: all ? {} : { background:C.paperDark, borderRadius:8, padding:'12px 14px', marginBottom: readOnly ? 0 : 10 } },
       visible.map((s, i) =>
         (!readOnly && editSentIdx === i)
           ? React.createElement('div', { key:i, style:{
@@ -3691,17 +3696,23 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
           // The Japanese word opens its usual popup over this sheet; its back link returns here.
           onTapJa: onTapWord ? (t) => onTapWord({ ...t, backLabel: (editItem.word || '').trim(), onBack: () => onTapWord(null) }) : undefined })
       : React.createElement(WordChinese, { word: (editItem.word || '').trim(), meanings: editItem.meanings || [], tappable: true }),
-    renderSentences(true),
-    React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 } },
-      React.createElement('div', {
-        onClick: () => setFindingExamples(true),
-        style: { fontSize: 13, color: C.muted, cursor: 'pointer' } },
-        'Look for examples'),
-      onOpenText && React.createElement('div', {
-        onClick: () => setViewingTexts(true),
-        style: { fontSize: 13, color: C.muted, cursor: 'pointer' } },
-        'View texts')
-    ),
+    // The sentences are folded into a bar ("Example sentences (2)") that starts closed, with
+    // the two links inside it. A word without sentences has no bar: the links stand alone.
+    (() => {
+      const links = (inside) => React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+          ...(inside ? { marginTop: 12, paddingTop: 10, borderTop: `1px solid ${C.line}` } : { marginTop: 10 }) } },
+        React.createElement('div', {
+          onClick: () => setFindingExamples(true),
+          style: { fontSize: 13, color: C.muted, cursor: 'pointer' } },
+          'Look for examples'),
+        onOpenText && React.createElement('div', {
+          onClick: () => setViewingTexts(true),
+          style: { fontSize: 13, color: C.muted, cursor: 'pointer' } },
+          'View texts'));
+      if (!localSentences.length) return links(false);
+      return React.createElement(Collapsible, { title: 'Example sentences', count: localSentences.length, defaultOpen: sentOpenFirst },
+        renderSentences(true, true), links(true));
+    })(),
     viewingTexts && React.createElement(ViewTextsPopup, {
       word: (editItem.word || '').trim(), library, onOpenText, zh: isZh,
       onClose: () => setViewingTexts(false)
@@ -3710,6 +3721,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
       word: (editItem.word || '').trim(), existingSentences: localSentences, onTapWord, zh: isZh,
       onAdd: (s) => {
         if (localSentences.some(x => x.ja === s.ja)) return;
+        if (!localSentences.length) setSentOpenFirst(true);
         const next = [...localSentences, { ja: s.ja, en: s.en || null }];
         setLocalSentences(next);
         saveSentences(next);
