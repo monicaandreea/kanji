@@ -59,6 +59,8 @@
   /* Book chapter: Back / Edit and Previous / Next bars that appear when you scroll up. */
   .chapbar { position: fixed; left: 0; right: 0; z-index: 55; transition: transform .18s ease, opacity .18s ease; }
   .chapbar.top { top: 0; }
+  /* In a book chapter the app's tab bar stays at the top of the page as before (the chapter has its own bars). */
+  body.in-chapter .apphead { position: static !important; transform: none !important; }
   /* A row of three: the two ends take equal room, so the middle one is exactly centred. */
   .mid3 > :first-child { justify-self: start; }
   .mid3 > :last-child { justify-self: end; }
@@ -2434,7 +2436,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
         );
       })();
   const exEl = info && info.examples && info.examples.length > 0 && React.createElement(Collapsible,
-        { key: 'ex', title: 'Example sentences', count: info.examples.length },
+        { key: 'ex', title: 'Sentences', count: info.examples.length },
         info.examples.map((ex, i) =>
           React.createElement('div', { key: i, style: { marginBottom: 10, paddingBottom: 10,
             borderBottom: i < info.examples.length - 1 ? `1px solid ${C.line}` : 'none' } },
@@ -3710,7 +3712,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
           style: { fontSize: 13, color: C.muted, cursor: 'pointer' } },
           'View texts'));
       if (!localSentences.length) return links(false);
-      return React.createElement(Collapsible, { title: 'Example sentences', count: localSentences.length, defaultOpen: sentOpenFirst },
+      return React.createElement(Collapsible, { title: 'Sentences', count: localSentences.length, defaultOpen: sentOpenFirst },
         renderSentences(true, true), links(true));
     })(),
     viewingTexts && React.createElement(ViewTextsPopup, {
@@ -3735,7 +3737,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
     React.createElement(FormField, { key:'w', label:'Word *', value:word, setter:setWord, placeholder:'失敗', clearError }),
     React.createElement(FormField, { key:'r', label:'Reading', value:reading, setter:setReading, placeholder: isZh ? 'nǐ hǎo' : 'シッパイ', hint: isZh ? 'Pinyin' : 'Kana reading (optional)', clearError }),
     React.createElement(FormField, { key:'m', label:'Meanings *', value:meanings, setter:setMeanings, placeholder:'failure, mistake', hint:'Comma-separated', clearError }),
-    React.createElement('div', { key:'slabel', style:{ fontSize:12, fontWeight:600, color:C.ink, marginBottom:6 } }, 'Example sentences'),
+    React.createElement('div', { key:'slabel', style:{ fontSize:12, fontWeight:600, color:C.ink, marginBottom:6 } }, 'Sentences'),
     React.createElement('div', { key:'smgr', style:{ marginBottom:14 } }, renderSentences(false)),
     error && React.createElement('div', { style:{ color:C.wrong, fontSize:12, marginBottom:12 } }, error),
     React.createElement('div', { style:{ display:'flex', gap:10 } },
@@ -4866,6 +4868,7 @@ function renderInline(text, renderRun, keyBase) {
   return runs.map((r, k) => renderRun(r.text, `${keyBase}-${k}`, r.bold, r.zh));
 }
 
+let _furiFloat = null;   // the show-readings button pulled out of its bar: where it is (until the app is closed)
 function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin, gap, blockExtra, sentenceFor, barZ, sideUnder, wideRead }) {
   const BASE = baseSize || 18;  // base font size; headings scale from it
   const [zhEntry, setZhEntry] = React.useState(() => { const e = _reopen.readZh; _reopen.readZh = null; return e; }); // tapped Chinese word
@@ -4874,6 +4877,38 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   const [furiHeld, setFuriHeld] = React.useState(false); // reveal readings while held/space
   const headingRefs = React.useRef({});                // key -> heading DOM node
   const barRef = React.useRef(null);                   // the hold-to-reveal bar element
+  // The bar can be dragged up off the bottom: it becomes a small round button that stays
+  // where it is dropped, and works the same (hold = show readings). Dragged back down to
+  // the bottom edge it is the bar again. Kept only while the app is open (_furiFloat).
+  const [furiFloat, setFuriFloatState] = React.useState(_furiFloat);   // null = docked, or { x, y } (the button's centre)
+  const setFuriFloat = (v) => { _furiFloat = v; setFuriFloatState(v); };
+  const [furiDrag, setFuriDrag] = React.useState(false);
+  const furiPtr = React.useRef(null);                  // { id, x, y, moved } of the press in progress
+  const furiDown = (e) => {
+    furiPtr.current = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+    setFuriHeld(true);
+  };
+  const furiMove = (e) => {
+    const g = furiPtr.current;
+    if (!g || g.id !== e.pointerId) return;
+    if (!g.moved) {
+      const dx = e.clientX - g.x, dy = e.clientY - g.y;
+      // Docked: only an upward pull lifts it off. Floating: any real movement is a drag.
+      if (furiFloat ? Math.hypot(dx, dy) < 10 : dy > -14) return;
+      g.moved = true; setFuriHeld(false); setFuriDrag(true);
+    }
+    const r = 22, x = Math.min(window.innerWidth - r - 4, Math.max(r + 4, e.clientX)), y = Math.min(window.innerHeight - r - 4, Math.max(r + 4, e.clientY));
+    setFuriFloat({ x, y });
+  };
+  const furiUp = (e) => {
+    const g = furiPtr.current; furiPtr.current = null;
+    setFuriHeld(false);
+    if (g && g.moved) {
+      setFuriDrag(false);
+      if (e && e.clientY > window.innerHeight - 56) setFuriFloat(null);     // dropped on the bottom edge: the bar again
+    }
+  };
 
   // Readings = Japanese furigana (everywhere) + Chinese pinyin (saved texts only).
   const pinyinOn = !!showContents;                      // render pinyin ruby only in saved texts
@@ -4904,16 +4939,20 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   // While a text with hidden readings is on screen, flag the body so the Back-to-top
   // star lifts above the hold bar, and on desktop let Space (held) reveal all
   // readings - matching the bar's press-and-hold behaviour.
+  // (Only the docked bar takes up the bottom of the screen.)
+  React.useEffect(() => {
+    if (!hideReadings || furiFloat) return;
+    document.body.classList.add('furibar-on');
+    return () => document.body.classList.remove('furibar-on');
+  }, [hideReadings, !!furiFloat]);
   React.useEffect(() => {
     if (!hideReadings) return;
-    document.body.classList.add('furibar-on');
     const isTyping = () => { const t = document.activeElement; return t && /^(INPUT|TEXTAREA)$/.test(t.tagName); };
     const down = (e) => { if (e.code === 'Space' && !isTyping()) { e.preventDefault(); setFuriHeld(true); } };
     const up = (e) => { if (e.code === 'Space') setFuriHeld(false); };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     return () => {
-      document.body.classList.remove('furibar-on');
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
     };
@@ -5068,8 +5107,8 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   React.useEffect(() => {
     const el = barRef.current;
     if (!hideReadings || !el) return;
-    const hold = (e) => { e.preventDefault(); setFuriHeld(true); };
-    const release = () => setFuriHeld(false);
+    const hold = (e) => { e.preventDefault(); };          // (the pointer handlers do the rest)
+    const release = () => {};
     const noMenu = (e) => e.preventDefault();
     el.addEventListener('touchstart', hold, { passive: false });
     el.addEventListener('touchend', release);
@@ -5219,23 +5258,31 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
         )
       )
     ),
+    // While the round button is being dragged: where to drop it to get the bar back.
+    (hideReadings && furiDrag) && React.createElement('div', { className: 'furibar',
+      style: { position: 'fixed', left: 0, right: 0, bottom: 0, height: 48, zIndex: (barZ || 60) - 1, boxSizing: 'border-box', pointerEvents: 'none',
+        alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.muted,
+        background: C.paperDark, borderTop: `1px dashed ${C.muted}`, opacity: 0.9 } }, 'Drop here to dock'),
     hideReadings && React.createElement('div', {
       className: 'furibar', ref: barRef,
-      onPointerDown: (e) => { e.preventDefault(); setFuriHeld(true); },
-      onPointerUp: () => setFuriHeld(false),
-      onPointerLeave: () => setFuriHeld(false),
-      onPointerCancel: () => setFuriHeld(false),
+      onPointerDown: (e) => { e.preventDefault(); furiDown(e); },
+      onPointerMove: furiMove,
+      onPointerUp: furiUp,
+      onPointerCancel: furiUp,
       onContextMenu: (e) => e.preventDefault(),   // stop long-press menu + its haptic buzz
-      style: { position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: barZ || 60,
+      style: { position: 'fixed', zIndex: barZ || 60,
         // NOTE: no inline `display` - the .furibar CSS sets it (none on desktop, flex on touch)
         alignItems: 'center', justifyContent: 'center', gap: 8, cursor: 'pointer',
         userSelect: 'none', WebkitUserSelect: 'none', MozUserSelect: 'none', msUserSelect: 'none',
         WebkitTouchCallout: 'none', WebkitTapHighlightColor: 'transparent', touchAction: 'none',
-        padding: 13, fontSize: 14, fontWeight: 600,
-        borderTop: `1px solid ${C.line}`, transition: 'background .12s, color .12s',
-        background: furiHeld ? C.accent : C.paperDark, color: furiHeld ? '#fff' : C.ink } },
-      React.createElement('span', { style: { fontSize: 14, color: furiHeld ? '#fff' : C.gold } }, barIcon),
-      React.createElement('span', null, 'Hold to show ' + barLabel)
+        fontSize: 14, fontWeight: 600, transition: 'background .12s, color .12s',
+        background: furiHeld ? C.accent : C.paperDark, color: furiHeld ? '#fff' : C.ink,
+        ...(furiFloat
+          ? { left: furiFloat.x - 22, top: furiFloat.y - 22, width: 44, height: 44, borderRadius: '50%', boxSizing: 'border-box',
+              border: `1px solid ${C.line}`, boxShadow: '0 2px 8px rgba(0,0,0,0.18)' }
+          : { left: 0, right: 0, bottom: 0, padding: 13, borderTop: `1px solid ${C.line}` }) } },
+      React.createElement('span', { style: { fontSize: furiFloat ? 17 : 14, color: furiHeld ? '#fff' : C.gold } }, barIcon),
+      !furiFloat && React.createElement('span', null, 'Hold to show ' + barLabel)
     ),
     zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict, wide: wideBox(),
       // The Japanese word's own screen replaces this one.
@@ -6865,6 +6912,11 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   // down, or reaching the top where the real ones are, puts them away again.
   const [bars, setBars] = React.useState(false);
   const rootRef = React.useRef(null);
+  React.useEffect(() => {
+    if (embedded || notesOnly) return;
+    document.body.classList.add('in-chapter');
+    return () => document.body.classList.remove('in-chapter');
+  }, [embedded, notesOnly]);
   const [barBox, setBarBox] = React.useState(null);
   const [footSeen, setFootSeen] = React.useState(false);
   const footBarRef = React.useRef(null);
@@ -8553,6 +8605,20 @@ function App() {
     setItems(prev => { const next=[...prev,word]; storageSet(WORDS_KEY,next); return next; });
   };
   const handleAddPaired = word => { handleAdd(word); if (word && word.word) pairToZh(word.word); };
+  // The tab bar: out of the way while scrolling down, back when scrolling up or at the top.
+  const [headHidden, setHeadHidden] = useState(false);
+  useEffect(() => {
+    let lastY = window.scrollY;
+    const onScroll = () => {
+      const y = window.scrollY, d = y - lastY;
+      if (y < 70) { lastY = y; setHeadHidden(false); return; }
+      if (Math.abs(d) < 6) return;
+      lastY = y;
+      setHeadHidden(d > 0);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
   // The 中 / 日 tag on a word: open the same word's entry in the other list, the way tapping
   // it in that list would.
   const [pairSheet, setPairSheet] = useState(null);
@@ -8833,7 +8899,10 @@ function App() {
         )
       )
     ),
-    React.createElement('div', { style:{ background:C.header, color:bestText(C.header), padding:'12px 14px',
+    // The tab bar scrolls away as you go down a page and slides back in when you scroll up.
+    // (Not in a book chapter, which has its own bars: see "in-chapter" in the styles.)
+    React.createElement('div', { className:'apphead', style:{ background:C.header, color:bestText(C.header), padding:'12px 14px',
+      position:'sticky', top:0, zIndex:50, transform: headHidden ? 'translateY(-110%)' : 'none', transition:'transform .18s ease',
       display:'flex', alignItems:'center', justifyContent:'flex-end', gap:8, flexWrap:'wrap' }},
       React.createElement('div', { style:{ display:'flex', gap:1, flexWrap:'wrap', justifyContent:'flex-end' } },
         [['study','Study'],['words','Words'],['texts','Texts'],['books','Books'],['kanji','Dictionary'],['account','⚙']].map(([m,label])=> {
