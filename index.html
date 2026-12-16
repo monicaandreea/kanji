@@ -279,6 +279,44 @@ var nextTick=require("process/browser.js").nextTick,apply=Function.prototype.app
 <script type="text/babel">
 const { useState, useEffect, useRef } = React;
 
+// -- Two panes side by side (wide screens only) ------------------------------
+// The split is two whole copies of the app, each in its own frame of a small shell
+// (SplitShell, at the end). _PANE is 0 for the app on its own, which is untouched by
+// all of this; 1 for the main pane; 2 for the side pane.
+const SPLIT_FLAG = 'kanji-split';             // sessionStorage: this browser tab is split (gone when it is closed)
+const _PANE = (() => { try { if (window.parent === window) return 0; const m = /[?&]pane=([12])\b/.exec(location.search); return m ? +m[1] : 0; } catch (e) { return 0; } })();
+const _SPLIT = (() => { try { return !_PANE && window.parent === window && sessionStorage.getItem(SPLIT_FLAG) === '1'; } catch (e) { return false; } })();
+// The side pane keeps its own "which tab was I on", so the two do not overwrite each other's.
+if (_PANE === 2) {
+  try {
+    const own = { 'kanji-mode': 1, 'kanji-read-tab': 1 };
+    const P = Storage.prototype, g = P.getItem, st = P.setItem;
+    P.getItem = function (k) { return g.call(this, own[k] ? k + '@2' : k); };
+    P.setItem = function (k, v) { return st.call(this, own[k] ? k + '@2' : k, v); };
+    if (localStorage.getItem('kanji-mode') == null) { localStorage.setItem('kanji-mode', 'read'); localStorage.setItem('kanji-read-tab', 'texts'); }
+  } catch (e) {}
+}
+// Splitting, and going back to one pane, reloads the app: the screen the main pane was on
+// (a chapter, a saved text...) is handed over so it comes back there, not at the tab's start.
+const SPLIT_PLACE = 'kanji-split-place';
+const _carry = (() => {
+  try {
+    if (_PANE === 2 || _SPLIT) return null;
+    const v = sessionStorage.getItem(SPLIT_PLACE);
+    if (!v) return null;
+    sessionStorage.removeItem(SPLIT_PLACE);
+    return JSON.parse(v);
+  } catch (e) { return null; }
+})();
+// What a pane saves, the other takes over at once (otherwise the pane still holding the
+// older list would wipe the change with its own next save). Lists kept in localStorage
+// announce themselves (the browser's "storage" event); a book chapter's notes and
+// translations are kept elsewhere, so those are announced here.
+const _paneChan = (() => { try { return (_PANE && window.BroadcastChannel) ? new BroadcastChannel('kanji-panes') : null; } catch (e) { return null; } })();
+const _paneSubs = new Set();
+if (_paneChan) _paneChan.onmessage = (ev) => { _paneSubs.forEach(f => { try { f(ev.data || {}); } catch (e) {} }); };
+function paneSaid(key) { if (_paneChan) { try { _paneChan.postMessage({ key }); } catch (e) {} } }
+
 // -- In-app confirm dialog (replaces window.confirm so it works everywhere) --
 let _confirmListener = null;
 function askConfirm(message, opts) {
@@ -4911,6 +4949,7 @@ function _backRun() {
 // Nothing is recorded before the first touch or key: browsers skip, on back, entries a
 // page adds before you have touched it. What was already open by then is recorded then.
 function backStart() {
+  if (_PANE) return;                           // side by side on a laptop: no back steps
   if (_backLive) return;
   _backLive = true;
   try { history.pushState(_backState(0), ''); } catch (e) {}
@@ -4970,7 +5009,7 @@ function useBack(open, close) {
 // back there when you return. A screen seen for the first time starts at the top. Kept only
 // while the app is running. (A book chapter has its own way of remembering: key = null.)
 const _scrollMem = {};
-let _scrollSkip = false;      // the next screen sets its own position (back to a chapter's row, return from the dictionary)
+let _scrollSkip = false;      // the next screen sets its own position (back from a chapter, return from the dictionary)
 function useScrollMemory(key) {
   React.useLayoutEffect(() => {
     if (!key) return;
@@ -5895,6 +5934,12 @@ function CalendarPlusIcon({ size }) {
     strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
     React.createElement('path', { d: 'M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM8 3v4M16 3v4M4 10h16M12 13v5M9.5 15.5h5' }));
 }
+function SplitIcon({ size }) {
+  return React.createElement('svg', { width: size || 15, height: size || 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
+    React.createElement('rect', { x: 3.5, y: 4.5, width: 17, height: 15, rx: 2.5 }),
+    React.createElement('path', { d: 'M14 4.5v15' }));
+}
 function ClockIcon({ size }) {
   return React.createElement('svg', { width: size || 14, height: size || 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
@@ -6475,10 +6520,10 @@ function bookAlignParas(src, en) {
 }
 
 // Where you are in Books, kept while the tab is unmounted (e.g. a dictionary trip).
-let _booksNav = { view: 'shelf', bookId: null, ch: 0 };
+let _booksNav = (_carry && _carry.books && _carry.books.bookId) ? _carry.books : { view: 'shelf', bookId: null, ch: 0 };
 
 async function bookLocalPut(key, val) {
-  try { const db = await idbOpen(); return await idbSet(db, key, val); } catch { return false; }
+  try { const db = await idbOpen(); const r = await idbSet(db, key, val); paneSaid(key); return r; } catch { return false; }
 }
 async function bookLocalGet(key) {
   try { const db = await idbOpen(); const v = await idbGet(db, key); return v == null ? null : v; } catch { return null; }
@@ -6796,9 +6841,9 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
             b('Delete', () => saveNote(noteEdit.i, ''), { color: C.wrong }),
             b('Cancel', () => setNoteEdit(null)))
         : React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 10 } },
-          b('Save', () => saveNote(noteEdit.i, noteEdit.text)),
+          b('Cancel', () => setNoteEdit(null)),
           React.createElement('div', { style: { flex: 1 } }),
-          b('Cancel', () => setNoteEdit(null)))));
+          b('Save', () => saveNote(noteEdit.i, noteEdit.text)))));
   })();
   // The uploaded translation, when the book has one. This chapter belongs to a
   // group (see bookGroups): the group's chapters here, read as one run of
@@ -6849,6 +6894,25 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     clearTimeout(gMapSave.current);
     gMapSave.current = setTimeout(() => bookPush(gKey, next || []), 1500);
   };
+  // Two panes: the same chapter open in the other one. Take over what it saves.
+  React.useEffect(() => {
+    if (!_paneChan) return;
+    const f = (m) => {
+      if (m.key === bookNtKey(book.id, ch)) bookLocalGet(m.key).then(loc => {
+        if (!loc || typeof loc !== 'object') return;
+        notesRef.current = bookNotesMerge(loc, notesRef.current); setNotes(notesRef.current);
+      });
+      else if (m.key === bookTlKey(book.id, ch)) bookLocalGet(m.key).then(v => {
+        if (!v || typeof v !== 'object') return;
+        tlRef.current = mtlCleanMap(v); setTl(tlRef.current);
+      });
+      else if (gKey && m.key === gKey) bookLocalGet(gKey).then(v => {
+        setGMap((v && Array.isArray(v.a) && v.a.length) ? v : (Array.isArray(v) && v.length && Array.isArray(v[0])) ? 'pairs:' + JSON.stringify(v) : null);
+      });
+    };
+    _paneSubs.add(f);
+    return () => { _paneSubs.delete(f); };
+  }, [book.id, ch, gKey]);
   // Moving a translation paragraph (see bookMoveEn), with a history so each move can be undone.
   const undoRef = React.useRef([]);
   const [lastFix, setLastFix] = React.useState(-1);   // translation paragraph of the latest change
@@ -7434,6 +7498,17 @@ function BooksMode({ readerProps, onStudyFromText }) {
   const fileRef = React.useRef(null);
   const setNav = (n) => { _booksNav = n; setNavState(n); };
   const saveBooks = (next) => { booksRef.current = next; setBooksState(next); storageSet(BOOKS_KEY, next); };
+  // Two panes: the book list (with reading places and note counts) saved by the other one.
+  React.useEffect(() => {
+    if (!_PANE) return;
+    const on = (ev) => {
+      if (ev.key !== BOOKS_KEY || ev.storageArea !== localStorage) return;
+      const v = localGet(BOOKS_KEY);
+      if (Array.isArray(v)) { booksRef.current = v; setBooksState(v); }
+    };
+    window.addEventListener('storage', on);
+    return () => window.removeEventListener('storage', on);
+  }, []);
   // Pick up books added on another device.
   React.useEffect(() => {
     let alive = true;
@@ -7688,21 +7763,15 @@ function BooksMode({ readerProps, onStudyFromText }) {
   const note = (busy || error) && React.createElement('div', { style: { fontSize: 12, textAlign: 'center', color: error ? C.wrong : C.muted } }, busy || error);
 
   if (nav.view === 'chapter' && book) {
-    // Back to the book page, at the chapter you were just reading rather than the top.
+    // Back to the book page, at its top (only this way in: coming back from another tab
+    // still finds the page where it was left).
     const chapterBack = () => {
         const c = nav.ch;
-        _scrollSkip = true;     // the book page is put at this chapter's row (below), not where it was
+        _scrollSkip = true;     // not where the page was before
+        _scrollMem['books:book:' + book.id] = 0;
         setNav({ view: 'book', bookId: book.id, ch: c }); window.scrollTo(0, 0);
         // Came here from a search result: back to the search, as it was.
         if (nav.from === 'search') { setSearch(s => (s && s.bookId === book.id) ? { ...s, open: true } : s); return; }
-        let done = false;
-        [0, 60, 200].forEach(ms => setTimeout(() => {
-          if (done) return;
-          const el = document.querySelector('[data-chrow="' + c + '"]');
-          if (!el) return;
-          done = true;
-          window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3));
-        }, ms));
     };
     chapBackRef.current = chapterBack;
     return React.createElement(BookChapter, { key: book.id + ':' + nav.ch, book, ch: nav.ch, readerProps, onStudyFromText,
@@ -8179,7 +8248,7 @@ function App() {
   const [items, setItems] = useState(null);
   const [progress, setProgress] = useState({});
   const [zhWords, setZhWords] = useState([]);           // saved Chinese words
-  const [wordsTabLang, setWordsTabLang] = useState('ja'); // Words tab 日本語/中文
+  const [wordsTabLang, setWordsTabLang] = useState((_carry && _carry.lang === 'zh') ? 'zh' : 'ja'); // Words tab 日本語/中文
   const [zhTap, setZhTap] = useState(null);   // Chinese word tapped in a saved word's sentence
   const [zhWordsFilter, setZhWordsFilter] = useState('all');   // 中文 list filter (the search box is shared with the Japanese list)
   const [zhWordsEq, setZhWordsEq] = useState(false);            // 日: only words that are also Japanese words
@@ -8309,10 +8378,10 @@ function App() {
   const savedTextRef = React.useRef(null);
   // Read tab navigation lives here so switching tabs and coming back keeps you
   // on the same screen (library, history, or a saved item).
-  const [readView, setReadView] = useState('read');
+  const [readView, setReadView] = useState((_carry && typeof _carry.readView === 'string') ? _carry.readView : 'read');
   const [readTab, setReadTabState] = useState(() => localStorage.getItem('kanji-read-tab') === 'books' ? 'books' : 'texts'); // Read tab: Texts | Books
   const setReadTab = (t) => { setReadTabState(t); try { localStorage.setItem('kanji-read-tab', t); } catch {} };
-  const [readOpenId, setReadOpenId] = useState(null);
+  const [readOpenId, setReadOpenId] = useState((_carry && _carry.readOpenId) || null);
   const [readTopicFilter, setReadTopicFilter] = useState(null);
   const [dictSearch, setDictSearch] = useState('');
   const [dictOpenKanji, setDictOpenKanji] = useState(null); // kanji to open directly in the Dictionary
@@ -8548,6 +8617,50 @@ function App() {
   }, []);
 
   const persistDeck = (deck) => { storageSet(DECK_KEY, deck); };
+
+  // Two panes: whatever the other one saves (a word, progress, a text...) is taken over the
+  // moment it is saved, so neither pane ever saves over the other's change.
+  useEffect(() => {
+    if (!_PANE) return;
+    const on = (ev) => {
+      if (ev.storageArea !== localStorage || !ev.key) return;
+      const k = ev.key, v = localGet(k);
+      if (k === WORDS_KEY) { if (Array.isArray(v)) setItems(v); }
+      else if (k === ZH_WORDS_KEY) { if (Array.isArray(v)) setZhWords(v); }
+      else if (k === PROGRESS_KEY) { if (v && typeof v === 'object') setProgress(v); }
+      else if (k === DECK_KEY) setActiveIds(Array.isArray(v) ? v : null);
+      else if (k === LIBRARY_KEY) { if (Array.isArray(v)) setLibrary(v); }
+      else if (k === HISTORY_KEY) { if (Array.isArray(v)) setHistory(v); }
+      else if (k === LIB_OPENED_KEY) { if (v && typeof v === 'object') setLibOpened(prev => mergeOpened(prev, v)); }
+      else if (k === THEME_KEY || k === CUSTOM_ACCENT_KEY || k === CUSTOM_BASE_KEY) {
+        const t = loadTheme();
+        applyTheme(t); setTheme(t); setCustomAccent(loadCustomAccent()); setCustomBase(loadCustomBase()); setPaneTick(n => n + 1);
+      }
+    };
+    window.addEventListener('storage', on);
+    return () => window.removeEventListener('storage', on);
+  }, []);
+  const [, setPaneTick] = useState(0);
+  // The two-pane button: only with a mouse and a window wide enough for two panes.
+  const splitRoom = () => { try { return !_PANE && window.innerWidth >= 900 && window.matchMedia('(pointer: fine)').matches; } catch (e) { return false; } };
+  const [canSplit, setCanSplit] = useState(splitRoom);
+  useEffect(() => {
+    if (_PANE) return;
+    const f = () => setCanSplit(splitRoom());
+    window.addEventListener('resize', f);
+    return () => window.removeEventListener('resize', f);
+  }, []);
+  const placeRef = useRef(null);
+  placeRef.current = { lang: wordsTabLang, readView, readOpenId,
+    books: (_booksNav && (_booksNav.view === 'chapter' || _booksNav.view === 'book')) ? { view: _booksNav.view, bookId: _booksNav.bookId, ch: _booksNav.ch } : null };
+  const splitPlace = () => { try { sessionStorage.setItem(SPLIT_PLACE, JSON.stringify(placeRef.current)); } catch (e) {} };
+  useEffect(() => {
+    if (_PANE !== 1) return;
+    window.addEventListener('pagehide', splitPlace);
+    return () => window.removeEventListener('pagehide', splitPlace);
+  }, []);
+  const splitOpen = () => { splitPlace(); try { sessionStorage.setItem(SPLIT_FLAG, '1'); } catch (e) {} location.reload(); };
+  const splitClose = () => { try { window.parent.postMessage({ kanjiSplit: 'close' }, location.origin); } catch (e) {} };
 
   // -- Manual + automatic re-sync ---------------------------------------------
   // Re-reads every synced key from the cloud and applies anything newer. Uses
@@ -9128,6 +9241,12 @@ function App() {
     React.createElement('div', { className:'apphead', style:{ background:C.header, color:bestText(C.header), padding:'12px 14px',
       position:'sticky', top:0, zIndex:50, transform: headHidden ? 'translateY(-110%)' : 'none', transition:'transform .18s ease',
       display:'flex', alignItems:'center', justifyContent:'flex-end', gap:8, flexWrap:'wrap' }},
+      // Wide screens: open a second pane beside this one (in the main pane: back to one).
+      (canSplit || _PANE === 1) && React.createElement('button', { onClick: _PANE === 1 ? splitClose : splitOpen,
+        title: _PANE === 1 ? 'Back to one pane' : 'Two panes side by side', 'aria-label': _PANE === 1 ? 'Back to one pane' : 'Two panes side by side',
+        style:{ marginRight:'auto', padding:'6px 7px', borderRadius:6, border:'none', cursor:'pointer', color:bestText(C.header), display:'flex',
+          background: _PANE === 1 ? (bestText(C.header)==='white'?'rgba(255,255,255,0.2)':'rgba(0,0,0,0.12)') : 'transparent' } },
+        React.createElement(SplitIcon, { size: 15 })),
       React.createElement('div', { style:{ display:'flex', gap:1, flexWrap:'wrap', justifyContent:'flex-end' } },
         [['study','Study'],['words','Words'],['texts','Texts'],['books','Books'],['kanji','Dictionary'],['account','⚙']].map(([m,label])=> {
           // Texts and Books are the two halves of the reading screen, each with its own tab.
@@ -9144,7 +9263,9 @@ function App() {
               background:'#e0a030', border:`1.5px solid ${C.header}` } })
           ); }
         )
-      )
+      ),
+      _PANE === 2 && React.createElement('button', { onClick: splitClose, title:'Close this pane', 'aria-label':'Close this pane',
+        style:{ padding:'6px 7px', borderRadius:6, border:'none', background:'transparent', color:bestText(C.header), fontSize:12, cursor:'pointer' } }, '✕')
     ),
     kanjiPopup && React.createElement(KanjiPopup, { char:kanjiPopup, onClose:()=>setKanjiPopup(null), items }),
     zhTap && React.createElement(ChineseWordPopup, { entry: zhTap, onClose: () => setZhTap(null),
@@ -9205,7 +9326,49 @@ function App() {
   );
 }
 
-ReactDOM.render(React.createElement(App), document.getElementById('root'));
+// Two panes: the window holds two copies of the app, the main one and a narrower side one,
+// with a bar between them that can be dragged. Closing either goes back to the app alone.
+function SplitShell() {
+  const MIN_SIDE = 420, MIN_MAIN = 420;
+  const [share, setShare] = useState(() => { let v = 0; try { v = parseFloat(sessionStorage.getItem('kanji-split-share')); } catch (e) {} return (v > 0 && v < 1) ? v : 0.36; });
+  const [drag, setDrag] = useState(false);
+  const [, tick] = useState(0);
+  const boxRef = useRef(null), shareRef = useRef(share);
+  useEffect(() => {
+    applyTheme(loadTheme());
+    document.documentElement.style.scrollbarGutter = 'auto';
+    document.documentElement.style.overflow = 'hidden';
+    const onMsg = (ev) => {
+      if (ev.origin !== location.origin || !ev.data || ev.data.kanjiSplit !== 'close') return;
+      try { sessionStorage.removeItem(SPLIT_FLAG); } catch (e) {}
+      location.reload();
+    };
+    const onStore = (ev) => { if (ev.key === THEME_KEY || ev.key === CUSTOM_ACCENT_KEY || ev.key === CUSTOM_BASE_KEY) { applyTheme(loadTheme()); tick(n => n + 1); } };
+    window.addEventListener('message', onMsg); window.addEventListener('storage', onStore);
+    return () => { window.removeEventListener('message', onMsg); window.removeEventListener('storage', onStore); };
+  }, []);
+  const move = (e) => {
+    const r = boxRef.current && boxRef.current.getBoundingClientRect();
+    if (!r || !r.width) return;
+    const side = Math.max(MIN_SIDE, Math.min(r.width - MIN_MAIN, r.right - e.clientX));
+    shareRef.current = side / r.width; setShare(shareRef.current);
+  };
+  const end = () => { setDrag(false); try { sessionStorage.setItem('kanji-split-share', String(shareRef.current)); } catch (e) {} };
+  const src = (n) => location.pathname + '?pane=' + n;
+  const frame = (n, style) => React.createElement('iframe', { key: n, src: src(n), title: n === 1 ? 'Main pane' : 'Side pane',
+    style: { border: 'none', height: '100%', display: 'block', minWidth: 0, ...style } });
+  return React.createElement('div', { ref: boxRef, style: { position: 'fixed', inset: 0, display: 'flex', background: C.paper } },
+    frame(1, { flex: 1 }),
+    React.createElement('div', { onPointerDown: (e) => { e.preventDefault(); setDrag(true); }, title: 'Drag to resize',
+      style: { width: 7, flex: 'none', cursor: 'col-resize', background: drag ? C.accent : C.line, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+      React.createElement('div', { style: { width: 3, height: 34, borderRadius: 2, background: drag ? C.paper : C.muted, opacity: 0.7 } })),
+    frame(2, { flex: 'none', width: `max(${MIN_SIDE}px, ${(share * 100).toFixed(2)}%)` }),
+    // While dragging, a sheet over both panes so the pointer is not lost to them.
+    drag && React.createElement('div', { onPointerMove: move, onPointerUp: end, onPointerCancel: end, onPointerLeave: end,
+      style: { position: 'fixed', inset: 0, zIndex: 10, cursor: 'col-resize' } }));
+}
+
+ReactDOM.render(React.createElement(_SPLIT ? SplitShell : App), document.getElementById('root'));
 </script>
 <script>
   // Register the service worker for offline support (PWA)
