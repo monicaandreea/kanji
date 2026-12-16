@@ -41,6 +41,17 @@
   @media (hover: none) { .furibar { display: flex; } }
   /* Keep the scrollbar's strip reserved, so the page does not shift when a pop-up stops it scrolling. */
   html { scrollbar-gutter: stable; }
+  /* Laptop (a mouse): thin scrollbars in the theme's accent colour, on the page colour.
+     Phones keep their own. The colours are set with the theme (applyTheme). */
+  @media (hover: hover) and (pointer: fine) {
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+    html::-webkit-scrollbar-track { background: var(--sb-track, transparent); }
+    ::-webkit-scrollbar-thumb { background: var(--sb-thumb, #9a9a9a); border-radius: 5px; border: 3px solid transparent; background-clip: padding-box; }
+    @supports not selector(::-webkit-scrollbar) {
+      * { scrollbar-width: thin; scrollbar-color: var(--sb-thumb, #9a9a9a) transparent; }
+    }
+  }
   /* Word panel on a wide screen: no right-hand column when there is nothing to put in it. */
   .wp-right:empty { display: none; }
   /* The word that panel is showing, faintly marked in the text while it is open. */
@@ -613,6 +624,7 @@ function applyTheme(name) {
   document.body.style.background = C.paper;
   // Furigana and pinyin follow the theme (the same colour as translation text).
   try { document.documentElement.style.setProperty('--reading-color', C.muted); } catch (e) {}
+  try { document.documentElement.style.setProperty('--sb-thumb', C.accent); document.documentElement.style.setProperty('--sb-track', C.paper); } catch (e) {}
   // Update the mobile status-bar / address-bar tint to match the header.
   try {
     let meta = document.querySelector('meta[name="theme-color"]');
