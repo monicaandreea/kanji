@@ -470,14 +470,19 @@ const COLOR_WORDS_KEY = "kanji-color-words"; // colour sentence words by their s
 // Chinese word underline: the opposite colour of the Japanese one (C.gold, which follows
 // the theme), so the two scripts read apart in every theme. Same strength and lightness,
 // the hue half way round the colour wheel.
-let _zhUl = { from: null, to: '#2f9e9e' };
-function zhUnderline() {
+// A word that got into a list through pairing (see "via") is underlined, in either language,
+// in a third colour: the Japanese one a quarter of the way round the wheel, so it sits
+// between the two and is as far from both as it can be.
+let _zhUl = { from: null, to: '#2f9e9e', pair: '#b06a8a' };
+function _underlines() {
   if (_zhUl.from !== C.gold) {
     const rgb = hexToRgb(C.gold), hsl = rgb && rgbToHsl(rgb);
-    _zhUl = { from: C.gold, to: hsl ? hslToHex(hsl.h + 180, hsl.s, hsl.l) : '#2f9e9e' };
+    _zhUl = { from: C.gold, to: hsl ? hslToHex(hsl.h + 180, hsl.s, hsl.l) : '#2f9e9e', pair: hsl ? hslToHex(hsl.h + 90, hsl.s, hsl.l) : '#b06a8a' };
   }
-  return _zhUl.to;
+  return _zhUl;
 }
+function zhUnderline() { return _underlines().to; }
+function pairUnderline() { return _underlines().pair; }
 const WIDE_READ_KEY = "kanji-wide-read";     // let the Read tab use more width on large screens
 const HIDE_FURI_KEY = "kanji-hide-furigana"; // hide furigana in processed text until hover/hold/space
 const HIDE_PINYIN_KEY = "kanji-hide-pinyin"; // hide Chinese pinyin in saved texts until hover/hold/space
@@ -789,6 +794,10 @@ let _zhStatusMap = null;
 // The same maps kept whether or not words are coloured: the arrow keys in the reader's
 // word panel use them to pass over mastered words.
 let _wordStatusAll = null, _zhStatusAll = null;
+// Words that got into a list through pairing (added because the same word was added in the
+// other language: "via"). In texts their underline is solid, in its own colour (pairUnderline).
+let _pairedJa = new Set(), _pairedZh = new Set();
+const wordVia = (it) => (it && it.via) || null;
 // What is open right now (read when leaving for the Dictionary) and what to
 // reopen when coming back from it, so you land exactly where you left.
 let _openNow = { readZh: null, wordsSheetId: null };
@@ -1345,6 +1354,21 @@ function kanjiToSimp(ch) {
   if (cedictData.simp[ch]) return ch;        // already a simplified headword
   return tradToSimpMap()[ch] || ch;
 }
+// Japan simplified some kanji in its own way (図 for 圖, where Chinese writes 图), so a
+// Japanese word can differ from both Chinese forms of the same word (図書館 / 圖書館 / 图书馆).
+// These are the pairs: the modern Japanese form, then the traditional one.
+const JA_SHIN_KYU = '万萬与與両兩並竝乗乘乱亂争爭亜亞仏佛仮假会會伝傳余餘体體価價併倂倹儉偽僞児兒党黨内內円圓冊册写寫冴冱処處剣劍剤劑剰剩励勵労勞効效勅敕勧勸勲勳区區医醫即卽巻卷参參収收双雙叙敍号號台臺嘱囑団團囲圍図圖国國圏圈圧壓尭堯堕墮塁壘塩鹽増增壊壞壌壤壮壯壱壹売賣声聲変變奥奧奨奬姫姬婿壻嬢孃学學実實宝寶寛寬寝寢寿壽対對専專将將当當尚尙単單巣巢営營厳嚴尽盡届屆属屬岳嶽峡峽巌巖帯帶帰歸広廣庁廳廃廢弐貳弥彌弾彈彦彥径徑従從徴徵徳德応應恒恆恵惠悩惱恋戀悪惡悦悅惨慘慎愼懐懷戦戰戯戲戸戶戻戾払拂抜拔択擇拝拜担擔拠據拡擴挟挾挿插捜搜挙擧掲揭揺搖摂攝撃擊教敎数數断斷旧舊昼晝晋晉晩晚暁曉暦曆来來条條枢樞栄榮桟棧桜櫻検檢楽樂楼樓槙槇様樣概槪横橫権權欠缺欧歐歓歡歩步歴歷残殘殴毆殻殼毎每気氣没沒沢澤浄淨浅淺涙淚浜濱渉涉渇渴渓溪渋澁済濟清淸温溫満滿湿濕湾灣滞滯滝瀧潜潛瀬瀨灯燈炉爐為爲点點焼燒犠犧状狀狭狹独獨猟獵献獻獣獸瑶瑤瓶甁産產画畫畳疊痴癡発發盗盜県縣真眞研硏砕碎礼禮禄祿禅禪秘祕称稱税稅稲稻穂穗穏穩穣穰窃竊粋粹糸絲経經絵繪続續継繼緒緖緑綠総總縄繩縁緣縦縱繊纖缶罐聡聰聴聽粛肅胆膽脱脫脳腦臓臟舎舍舗舖艶艷芸藝茎莖荘莊蔵藏薫薰薬藥虚虛虫蟲蚕蠶蛍螢蛮蠻衛衞装裝褒襃覇霸覚覺覧覽観觀触觸訳譯証證誉譽読讀謡謠譲讓豊豐賛贊践踐転轉軽輕辞辭辺邊逓遞遥遙遅遲郎郞郷鄕酔醉醸釀釈釋鉄鐵鉱鑛銭錢鋭銳鋳鑄錬鍊録錄鎮鎭関關闘鬪陥陷険險随隨隠隱隣鄰隷隸雑雜霊靈青靑静靜頼賴顔顏顕顯飲飮餅餠駅驛駆驅騒騷験驗髄髓髪髮竜龍鶏鷄麦麥黄黃黒黑黙默斉齊斎齋歯齒齢齡亀龜告吿屡屢亘亙凜凛刃刄呉吳回囘妊姙娯娛強强携攜曽曾歳歲粘黏糾糺絶絕萌萠説說祷禱鎌鐮閲閱麺麵祢禰';
+let _shinToKyu = null, _kyuToShin = null;
+function shinKyuMaps() {
+  if (!_shinToKyu) {
+    _shinToKyu = {}; _kyuToShin = {};
+    const c = [...JA_SHIN_KYU];
+    for (let i = 0; i + 1 < c.length; i += 2) { if (!(c[i] in _shinToKyu)) _shinToKyu[c[i]] = c[i + 1]; if (!(c[i + 1] in _kyuToShin)) _kyuToShin[c[i + 1]] = c[i]; }
+  }
+  return { shinToKyu: _shinToKyu, kyuToShin: _kyuToShin };
+}
+// A word with every traditional kanji put in its modern Japanese form (圖書館 -> 図書館).
+function toShinjitai(w) { const m = shinKyuMaps().kyuToShin; return [...(w || '')].map(ch => m[ch] || ch).join(''); }
 // Look up the Chinese for a Japanese word. Returns { same, pivot: [...] }.
 // `same` = the exact-characters Chinese entry (reliable) or null.
 // `pivot` = up to 2 everyday-word candidates found via shared English meaning.
@@ -1394,8 +1418,10 @@ function japaneseFor(simp, trad) {
     if (!meanings.length) return null;
     return { word: form, reading: e.reading || '', meanings };
   };
-  // 1. Whole-word match (simplified, then traditional). 時候 / 先生 etc.
-  const whole = tryForm(simp, 5) || tryForm(trad, 5);
+  // 1. Whole-word match (simplified, then traditional, then the traditional form as Japan
+  //    writes it now). 時候 / 先生 / 図書館 etc.
+  const shinForm = trad ? toShinjitai(trad) : '';
+  const whole = tryForm(simp, 5) || ((shinForm && shinForm !== trad) ? tryForm(shinForm, 5) : null) || tryForm(trad, 5);
   // A single-character word IS its own character, so the whole-word match is all
   // there is to show - no separate per-character breakdown.
   const sHan = [...(simp || '')].filter(isHanChar);
@@ -1413,13 +1439,69 @@ function japaneseFor(simp, trad) {
   const chars = [];
   sChars.forEach((ch, i) => {
     if (!isHanChar(ch)) return;
-    const hit = tryForm(ch, 2) || (tChars[i] ? tryForm(tChars[i], 2) : null);
+    const shinCh = tChars[i] ? toShinjitai(tChars[i]) : '';
+    const hit = tryForm(ch, 2) || (tChars[i] ? tryForm(tChars[i], 2) : null) || ((shinCh && shinCh !== tChars[i]) ? tryForm(shinCh, 2) : null);
     // Keep the character even on a miss, so the popup can fetch it live. We record
     // both the simplified char and its traditional counterpart to try.
     chars.push(hit || { word: ch, trad: (tChars[i] && tChars[i] !== ch) ? tChars[i] : null, reading: '', meanings: null, pending: true });
   });
   if (!chars.length) return whole ? { whole } : null;
   return { whole: whole || null, chars };
+}
+
+// The same word in the other language, written with the same characters (whatever it
+// means there). Used to pair words between the two lists and for the 中 / 日 filters.
+//   Chinese -> Japanese: the word, in its simplified or traditional form, is a Japanese word.
+//   Japanese -> Chinese: a word written only in kanji that is a Chinese word as it stands
+//   (学生) or once each kanji is put in its simplified form (時間 -> 时间).
+// Kanji Japan simplified in its own way are matched through their traditional form
+// (図書館 <-> 圖書館 <-> 图书馆): see JA_SHIN_KYU.
+// "forAdding": stricter, for putting a word into a list by itself. The dictionaries hold many
+// rare entries that happen to share characters (児子 じし for 儿子, 是 as a spelling of ここ),
+// and those are not worth adding: the Japanese word must be the usual spelling of a word
+// that has example sentences, and not just a prefix or suffix; the Chinese word must be one
+// that is actually in use (it has a frequency count).
+function jaEquivalentOf(simp, trad, forAdding) {
+  if (!jmdictIndex || !simp || ![...simp].every(isHanChar)) return null;
+  const shin = trad ? toShinjitai(trad) : '';
+  const forms = [simp, shin, trad].filter((f, k, a) => f && a.indexOf(f) === k);
+  for (const form of forms) {
+    const entries = jmdictIndex[form];
+    const e = entries && entries.find(x => (x.kanji || []).includes(form));
+    if (!e) continue;
+    const primary = (e.kanji || [])[0] || form, usual = toShinjitai(primary) === toShinjitai(form);
+    if (forAdding) {
+      if (!usual) continue;
+      if (!(e.senses || []).some(x => (x.examples || []).length)) continue;
+      const pos = ((e.senses || [])[0] || {}).pos || [];
+      if (pos.length && /^(pref|suf)$/.test(pos[0])) continue;
+    }
+    const meanings = [];
+    (e.senses || []).forEach(x => (x.glosses || []).forEach(g => { if (meanings.length < 5) meanings.push(g); }));
+    if (!meanings.length) continue;
+    return { word: (usual && [...primary].every(isHanChar)) ? primary : form, reading: e.reading || '', meanings };
+  }
+  return null;
+}
+function zhEquivalentOf(jaWord, forAdding) {
+  if (!cedictData || !jaWord) return null;
+  const chars = [...jaWord];
+  if (!chars.every(isHanChar)) return null;
+  const ok = (e) => !!e && (!forAdding || ((!cedictData.freq || (cedictData.freq[e.simp] || 0) >= 20) && !/variant of|surname/i.test((e.defs || [])[0] || '')));
+  const direct = _cedictEntry(jaWord);
+  if (ok(direct)) return direct;
+  // Each kanji in its simplified Chinese form: through its traditional form when Japan
+  // simplified it differently (図 -> 圖 -> 图), otherwise straight (時 -> 时).
+  const { shinToKyu } = shinKyuMaps(), t2s = tradToSimpMap();
+  const viaKyu = chars.map(ch => { const k = shinToKyu[ch]; return (k && (t2s[k] || (cedictData.simp[k] ? k : null))) || kanjiToSimp(ch); }).join('');
+  const plain = chars.map(kanjiToSimp).join('');
+  const want = toShinjitai(jaWord);
+  for (const cand of [viaKyu, plain]) {
+    if (cand === jaWord) continue;
+    const e = _cedictEntry(cand);
+    if (ok(e) && toShinjitai(e.trad || e.simp) === want) return e;      // the same word, not a lookalike
+  }
+  return null;
 }
 
 // --- Chinese text segmentation (longest-match against CC-CEDICT) ------------
@@ -2473,7 +2555,7 @@ function TappableSentence({ sentence, onTapWord, furigana = true, statusMap }) {
       return React.createElement('span', {
         key: i, className: tokenStatus(t, _wordStatusAll) === 'mastered' ? 'tw tw-m' : 'tw',
         onClick: () => onTapWord(t),
-        style: { cursor: 'pointer', borderBottom: `1px dotted ${C.gold}`, paddingBottom: 1,
+        style: { cursor: 'pointer', borderBottom: (_pairedJa.has(t.basic) || _pairedJa.has(t.surface)) ? `1px solid ${pairUnderline()}` : `1px dotted ${C.gold}`, paddingBottom: 1,
           ...(stColor ? { color: stColor } : {}) }
       }, hasFuri
         ? React.createElement('ruby', null, t.surface,
@@ -2522,7 +2604,7 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
       // Optional status colour (in-list / studying / mastered), as for Japanese words.
       const st = _zhStatusMap ? _zhStatusMap[s.text] : null;
       const twCls = (_zhStatusAll && _zhStatusAll[s.text] === 'mastered') ? 'tw tw-m' : 'tw';
-      const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${zhUnderline()}`, paddingBottom: 1, ...(st ? { color: C[STATUS_COLOR_KEY[st]] } : {}) };
+      const wordStyle = { cursor: 'pointer', borderBottom: _pairedZh.has(s.text) ? `1px solid ${pairUnderline()}` : `1px dotted ${zhUnderline()}`, paddingBottom: 1, ...(st ? { color: C[STATUS_COLOR_KEY[st]] } : {}) };
       // In saved texts, show the word's pinyin above it as a ruby (tone marks from
       // CC-CEDICT). Visibility is governed by CSS, exactly like Japanese furigana.
       const py = pinyin && entry && entry.pinyin ? (fixes[i] || entry.pinyin) : null;
@@ -4138,8 +4220,18 @@ function AddListForm({ onMerge, onClose }) {
   );
 }
 
-function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetWord, onMarkMastered, activeIds, onAddToActive, onRemoveFromActive, onAddAllToActive, onEmptyActive, masteryTarget, onTapKanji, onTapWord, onReshuffle, sortMode, setSortMode, sortDir, setSortDir, activeSortNonce, setActiveSortNonce, search, setSearch, filter, setFilter, lang, onOpenDict, inUserDict }) {
+function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetWord, onMarkMastered, activeIds, onAddToActive, onRemoveFromActive, onAddAllToActive, onEmptyActive, masteryTarget, onTapKanji, onTapWord, onReshuffle, sortMode, setSortMode, sortDir, setSortDir, activeSortNonce, setActiveSortNonce, search, setSearch, filter, setFilter, lang, onOpenDict, inUserDict, eqOnly, setEqOnly }) {
   const isZh = lang === 'zh'; // same screen for Chinese words; only the reading and the add forms differ
+  // 中 (on the Japanese list) / 日 (on the Chinese list): only the words that are also a word
+  // in the other language, written with the same characters, whatever they mean there.
+  const [eqReady, setEqReady] = useState(0);
+  React.useEffect(() => { if (eqOnly) Promise.all([initCedict(), initDictionary()]).then(() => setEqReady(1)); }, [eqOnly]);
+  const eqIds = React.useMemo(() => {
+    if (!eqOnly) return null;
+    const ids = new Set();
+    (items || []).forEach(it => { if (isZh ? jaEquivalentOf(it.word, (_cedictEntry(it.word) || {}).trad) : zhEquivalentOf(it.word)) ids.add(it.id); });
+    return ids;
+  }, [eqOnly, items, eqReady, isZh]);
   const [showAdd, setShowAdd] = useState(false);
   const [showAddList, setShowAddList] = useState(false);
   const [editing, setEditing] = useState(() => { const id = _reopen.wordsSheetId; _reopen.wordsSheetId = null; return (id && items.find(it => it.id === id)) || null; });
@@ -4195,6 +4287,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
   // Leading kanji stem of the query (for okurigana-tolerant matching: 遊び↔遊ぶ).
   const qStem = kanjiStem(search.trim());
   const filtered = items.filter(it => {
+    if (eqIds && !eqIds.has(it.id)) return false;
     // category filter
     const p = progress[it.id] || {};
     const total = (p.correct||0)+(p.wrong||0);
@@ -4311,6 +4404,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
 
       {/* Active count (left) + actions/sort (right) */}
       <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, marginTop:-6 }}>
+        <div style={{ display:'flex', alignItems:'center', gap:4, flexShrink:0 }}>
         <button title="Show only your active list"
           onClick={()=>setFilter(f => f==='active' ? 'all' : 'active')}
           style={{ fontSize:12, cursor:'pointer', flexShrink:0, borderRadius:6, padding:'4px 9px',
@@ -4320,7 +4414,17 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
             border:`1px dashed ${filter==='active' ? C.gold : C.line}` }}>
           {(activeIds||[]).length}
         </button>
-        <div style={{ display:'flex', alignItems:'center', justifyContent:'flex-end', gap:8, flexWrap:'wrap' }}>
+        {setEqOnly && <button title={isZh ? 'Show only words that are also Japanese words' : 'Show only words that are also Chinese words'}
+          onClick={()=>setEqOnly(v => !v)}
+          style={{ fontSize:12, cursor:'pointer', flexShrink:0, borderRadius:6, padding:'4px 6px',
+            background: eqOnly ? C.gold : 'transparent',
+            color: eqOnly ? bestText(C.gold) : C.muted,
+            opacity: eqOnly ? 1 : 0.7,
+            border:`1px dashed ${eqOnly ? C.gold : C.line}` }}>
+          {isZh ? '日' : '中'}
+        </button>}
+        </div>
+        <div style={{ display:'flex', alignItems:'center', justifyContent:'flex-end', gap:6, flexWrap:'wrap' }}>
         {(() => {
           const btnStyle = { background:C.card, color:C.muted, border:`1px solid ${C.line}`, borderRadius:6,
             padding:'5px 10px', fontSize:12, cursor:'pointer' };
@@ -4397,7 +4501,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
             ),
             React.createElement('div', { style:{ textAlign:'right', fontSize:12, minWidth:48, flexShrink:0 } },
               isMastered
-                ? React.createElement('div', { style:{ color:C.correct, fontWeight:700 } }, 'done')
+                ? null
                 : total===0
                   ? null
                   : React.createElement(React.Fragment, null,
@@ -4405,6 +4509,10 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
                       React.createElement('div', { style:{ color:C.muted, fontSize:11 } }, `✓${p.correct} ✗${p.wrong}`)
                     )
             ),
+            // Added through pairing: 中 (because of the Chinese word) or 日 (because of the Japanese one).
+            wordVia(item) && React.createElement('div', { title: wordVia(item) === 'zh' ? 'Added because you added the Chinese word' : 'Added because you added the Japanese word',
+              style:{ width:26, height:26, borderRadius:6, flexShrink:0, lineHeight:1, fontSize:13, color:C.muted,
+                border:`1px solid ${C.line}`, display:'flex', alignItems:'center', justifyContent:'center' } }, wordVia(item) === 'zh' ? '中' : '日'),
             // Active-deck toggle - hidden for mastered words (reset to re-add)
             isMastered
               ? React.createElement('div', { title:'Mastered (reset to add back to active set)',
@@ -7779,13 +7887,36 @@ function App() {
   const [zhWords, setZhWords] = useState([]);           // saved Chinese words
   const [wordsTabLang, setWordsTabLang] = useState('ja'); // Words tab 日本語/中文
   const [zhTap, setZhTap] = useState(null);   // Chinese word tapped in a saved word's sentence
-  const [zhWordsSearch, setZhWordsSearch] = useState('');   // 中文 list search + filter (kept apart from the Japanese ones)
-  const [zhWordsFilter, setZhWordsFilter] = useState('all');
-  const addZhWord = (entry) => setZhWords(prev => {
+  const [zhWordsFilter, setZhWordsFilter] = useState('all');   // 中文 list filter (the search box is shared with the Japanese list)
+  const [zhWordsEq, setZhWordsEq] = useState(false);            // 日: only words that are also Japanese words
+  const [wordsEq, setWordsEq] = useState(false);                // 中: only words that are also Chinese words
+  // Adding a word in one language also adds the same-characters word of the other language,
+  // when there is one and it is not in that list yet.
+  const pairToJa = (zhWord) => {
+    Promise.all([initCedict(), initDictionary()]).then(() => {
+      const ja = jaEquivalentOf(zhWord, (_cedictEntry(zhWord) || {}).trad, true);
+      if (!ja) return;
+      setItems(prev => {
+        if (!prev || prev.some(x => x.word === ja.word)) return prev;
+        const next = [...prev, { id: `pair-${ja.word}-${Date.now()}`, word: ja.word, reading: ja.reading || '', meanings: (ja.meanings || []).slice(0, 4), sentences: [], sentence: null, sentenceEn: null, via: 'zh' }];
+        storageSet(WORDS_KEY, next);
+        return next;
+      });
+    });
+  };
+  const pairToZh = (jaWord) => {
+    initCedict().then(() => {
+      const e = zhEquivalentOf(jaWord, true);
+      if (e) addZhOnly({ word: e.simp, reading: e.pinyin, meanings: e.defs, via: 'ja' });
+    });
+  };
+  const addZhWord = (entry) => { addZhOnly(entry); if (entry && entry.word) pairToJa(entry.word); };
+  const addZhOnly = (entry) => setZhWords(prev => {
     if (prev.some(x => x.word === entry.word)) return prev;
     // Saved from a book: keep the paragraph it came from (with its translation) as the example sentence.
     const src = (entry.src && entry.src.text) ? { ja: entry.src.text, en: entry.src.en || null } : null;
     const next = [...prev, { id: `zh-${entry.word}-${Date.now()}`, word: entry.word, reading: entry.reading || '', meanings: entry.meanings || [], lang: 'zh', ts: Date.now(),
+      ...(entry.via ? { via: entry.via } : {}),
       ...(src ? { sentences: [src], sentence: src.ja, sentenceEn: src.en } : {}) }];
     storageSet(ZH_WORDS_KEY, next);
     return next;
@@ -8076,6 +8207,8 @@ function App() {
   React.useEffect(() => {
     _wordStatusAll = buildWordStatusMap(items || [], progress, masteryTarget);
     _zhStatusAll = buildWordStatusMap(zhWords, progress, masteryTarget);
+    _pairedJa = new Set((items || []).filter(wordVia).map(it => it.word));
+    _pairedZh = new Set((zhWords || []).filter(wordVia).map(it => it.word));
     _wordStatusMap = colorWords ? _wordStatusAll : null;
     _zhStatusMap = colorWords ? _zhStatusAll : null;
   }, [colorWords, items, zhWords, progress, masteryTarget]);
@@ -8360,6 +8493,30 @@ function App() {
   const handleAdd = word => {
     setItems(prev => { const next=[...prev,word]; storageSet(WORDS_KEY,next); return next; });
   };
+  const handleAddPaired = word => { handleAdd(word); if (word && word.word) pairToZh(word.word); };
+  // Once on each device: the Chinese words saved before pairing existed get their Japanese
+  // counterparts too (the first time the Words tab is opened after the update).
+  useEffect(() => {
+    if (!ready || mode !== 'words' || !zhWords.length || !items) return;
+    try { if (localStorage.getItem('kanji-pair-backfill-v1')) return; localStorage.setItem('kanji-pair-backfill-v1', '1'); } catch (e) { return; }
+    const list = zhWords.map(w => w.word);
+    Promise.all([initCedict(), initDictionary()]).then(() => {
+      const found = [];
+      list.forEach(w => { const ja = jaEquivalentOf(w, (_cedictEntry(w) || {}).trad, true); if (ja && !found.some(x => x.word === ja.word)) found.push(ja); });
+      if (!found.length) return;
+      let n = 0;
+      setItems(prev => {
+        const have = new Set((prev || []).map(x => x.word));
+        const add = found.filter(ja => !have.has(ja.word)).map((ja, k) => ({ id: `pair-${ja.word}-${Date.now()}-${k}`, word: ja.word, reading: ja.reading || '', meanings: (ja.meanings || []).slice(0, 4), sentences: [], sentence: null, sentenceEn: null, via: 'zh' }));
+        n = add.length;
+        if (!add.length) return prev;
+        const next = [...(prev || []), ...add];
+        storageSet(WORDS_KEY, next);
+        return next;
+      });
+      setTimeout(() => { if (n) askConfirm(`Added ${n} Japanese word${n === 1 ? '' : 's'} that match${n === 1 ? 'es' : ''} your Chinese words.`, { confirmLabel: 'OK' }); }, 50);
+    });
+  }, [ready, mode, zhWords.length, !!items]);
   const handleEdit = (id, updated) => {
     setItems(prev => {
       const next = prev.map(it => it.id===id ? { ...it, ...updated, id } : it);
@@ -8629,7 +8786,7 @@ function App() {
       onOpenDict: (w) => { setZhTap(null); setEditWordTarget(null); openDictionaryFor(w); }, inUserDict,
       onTapJa: (t) => { const e = zhTap; setZhTap(null); setWordPopup({ ...t, backLabel: e.simp, onBack: () => { setWordPopup(null); setZhTap(e); } }); } }),
     wordPopup && React.createElement(WordPopup, { token:wordPopup, onClose:()=>setWordPopup(null),
-      existing:items, onAdd:(w)=>handleAdd(w) }),
+      existing:items, onAdd:(w)=>handleAddPaired(w) }),
     editWordTarget && React.createElement(AddWordForm, { editItem:editWordTarget,
       onAdd:(w)=>(editWordTarget.lang === 'zh' ? editZhWord : handleEdit)(editWordTarget.id, w), onClose:()=>setEditWordTarget(null),
       progress, masteryTarget, onOpenDict:(w)=>{ setEditWordTarget(null); openDictionaryFor(w); }, inUserDict,
@@ -8651,8 +8808,8 @@ function App() {
         ),
         // One Words screen for both languages; the switch only changes which list it shows.
         React.createElement(WordsMode, wordsTabLang === 'zh'
-          ? { key:'zh', lang:'zh', items:zhWords, progress, onRemove:removeZhWord, onAdd:addZhWord, onEdit:editZhWord, onOpenDict:openDictionaryFor, inUserDict, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:zhWordsSearch, setSearch:setZhWordsSearch, filter:zhWordsFilter, setFilter:setZhWordsFilter }
-          : { key:'ja', items, progress, onRemove:handleRemove, onAdd:handleAdd, onEdit:handleEdit, onMerge:handleMerge, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:wordsFilter, setFilter:setWordsFilter })
+          ? { key:'zh', lang:'zh', items:zhWords, progress, onRemove:removeZhWord, onAdd:addZhWord, onEdit:editZhWord, onOpenDict:openDictionaryFor, inUserDict, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:zhWordsFilter, setFilter:setZhWordsFilter, eqOnly:zhWordsEq, setEqOnly:setZhWordsEq }
+          : { key:'ja', items, progress, onRemove:handleRemove, onAdd:handleAddPaired, onEdit:handleEdit, onMerge:handleMerge, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:wordsFilter, setFilter:setWordsFilter, eqOnly:wordsEq, setEqOnly:setWordsEq })
       ),
       mode==='read' && (() => {
         if (readTab === 'books') return React.createElement(BooksMode, { onStudyFromText: studyFromText,
