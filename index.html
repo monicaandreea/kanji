@@ -4270,7 +4270,7 @@ function AddListForm({ onMerge, onClose }) {
   );
 }
 
-function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetWord, onMarkMastered, activeIds, onAddToActive, onRemoveFromActive, onAddAllToActive, onEmptyActive, masteryTarget, onTapKanji, onTapWord, onReshuffle, sortMode, setSortMode, sortDir, setSortDir, activeSortNonce, setActiveSortNonce, search, setSearch, filter, setFilter, lang, onOpenDict, inUserDict, eqOnly, setEqOnly, onOpenPair }) {
+function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetWord, onMarkMastered, activeIds, onAddToActive, onRemoveFromActive, onAddAllToActive, onEmptyActive, masteryTarget, onTapKanji, onTapWord, onReshuffle, sortMode, setSortMode, sortDir, setSortDir, activeSortNonce, setActiveSortNonce, search, setSearch, filter, setFilter, lang, onOpenDict, inUserDict, eqOnly, setEqOnly, onOpenPair, library, onOpenText }) {
   const isZh = lang === 'zh'; // same screen for Chinese words; only the reading and the add forms differ
   // 中 (on the Japanese list) / 日 (on the Chinese list): only the words that are also a word
   // in the other language, written with the same characters, whatever they mean there.
@@ -4425,6 +4425,8 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
       {showAddList && (isZh ? React.createElement(ChineseAddForm, { list:true, existing:items, onAdd, onClose:()=>setShowAddList(false) }) : React.createElement(AddListForm, { onMerge, onClose:()=>setShowAddList(false) }))}
       {editing && React.createElement(AddWordForm, { editItem:editing, onAdd:(w)=>onEdit(editing.id, w), onClose:()=>setEditing(null),
         progress, masteryTarget, onTapWord, onOpenDict, inUserDict,
+        // "View texts": which saved texts hold this word; a title opens that text.
+        library, onOpenText: onOpenText ? (id) => { setEditing(null); onOpenText(id); } : undefined,
         onRemove:()=>{ onRemove(editing.id); setEditing(null); },
         onResetWord:()=>{ onResetWord(editing.id); setEditing(null); },
         onMarkMastered:()=>{ onMarkMastered(editing.id); setEditing(null); } })}
@@ -8554,6 +8556,8 @@ function App() {
   // The 中 / 日 tag on a word: open the same word's entry in the other list, the way tapping
   // it in that list would.
   const [pairSheet, setPairSheet] = useState(null);
+  // Open one of the saved texts (from "View texts" on a word).
+  const openSavedText = (textId) => { setReadOpenId(textId); setReadView('item'); setReadTab('texts'); setMode('read'); };
   const openPair = (item) => {
     Promise.all([initCedict(), initDictionary()]).then(() => {
       let target = null;
@@ -8862,7 +8866,8 @@ function App() {
         progress, masteryTarget, onTapWord:setWordPopup, onOpenDict:(w)=>{ setPairSheet(null); openDictionaryFor(w); }, inUserDict,
         onRemove:()=>{ (zh ? removeZhWord : handleRemove)(live.id); setPairSheet(null); },
         onResetWord:()=>{ resetWord(live.id); setPairSheet(null); },
-        onMarkMastered:()=>{ markMastered(live.id); setPairSheet(null); } });
+        onMarkMastered:()=>{ markMastered(live.id); setPairSheet(null); },
+        library, onOpenText:(id)=>{ setPairSheet(null); openSavedText(id); } });
     })(),
     editWordTarget && React.createElement(AddWordForm, { editItem:editWordTarget,
       onAdd:(w)=>(editWordTarget.lang === 'zh' ? editZhWord : handleEdit)(editWordTarget.id, w), onClose:()=>setEditWordTarget(null),
@@ -8885,8 +8890,8 @@ function App() {
         ),
         // One Words screen for both languages; the switch only changes which list it shows.
         React.createElement(WordsMode, wordsTabLang === 'zh'
-          ? { key:'zh', lang:'zh', items:zhWords, progress, onRemove:removeZhWord, onAdd:addZhWord, onEdit:editZhWord, onOpenDict:openDictionaryFor, inUserDict, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:zhWordsFilter, setFilter:setZhWordsFilter, eqOnly:zhWordsEq, setEqOnly:setZhWordsEq, onOpenPair:openPair }
-          : { key:'ja', items, progress, onRemove:handleRemove, onAdd:handleAddPaired, onEdit:handleEdit, onMerge:handleMerge, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:wordsFilter, setFilter:setWordsFilter, eqOnly:wordsEq, setEqOnly:setWordsEq, onOpenPair:openPair })
+          ? { key:'zh', lang:'zh', items:zhWords, progress, onRemove:removeZhWord, onAdd:addZhWord, onEdit:editZhWord, onOpenDict:openDictionaryFor, inUserDict, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:zhWordsFilter, setFilter:setZhWordsFilter, eqOnly:zhWordsEq, setEqOnly:setZhWordsEq, onOpenPair:openPair, library, onOpenText:openSavedText }
+          : { key:'ja', items, progress, onRemove:handleRemove, onAdd:handleAddPaired, onEdit:handleEdit, onMerge:handleMerge, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:wordsFilter, setFilter:setWordsFilter, eqOnly:wordsEq, setEqOnly:setWordsEq, onOpenPair:openPair, library, onOpenText:openSavedText })
       ),
       mode==='read' && (() => {
         if (readTab === 'books') return React.createElement(BooksMode, { onStudyFromText: studyFromText,
