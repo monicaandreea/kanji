@@ -433,7 +433,49 @@ function hslToHex(h, s, l) {
 // The accent's hue sets the whole palette; its saturation and lightness now
 // also nudge the result (within safe bounds) so a pale pastel and a deep vivid
 // pick produce visibly different - but still legible - themes.
-function deriveTheme(accentHex, base) {
+// The two other tones. Vibrant (deriveTheme below) only takes the hue of the chosen colour
+// and gives every colour a minimum strength; these keep the chosen colour itself.
+//   pastel: the button is the chosen colour; underlines and Good/Again share its softness
+//           and brightness in their own hues; backgrounds carry a light tint of it.
+//   goth:   the button is the chosen colour however dark; backgrounds are darker; nothing
+//           is given colour it did not have, so black, white and grey stay neutral.
+function deriveTone(accentHex, base, tone) {
+  const rgb = hexToRgb(accentHex) || hexToRgb('#6b4a8f');
+  const { h, s, l } = rgbToHsl(rgb);
+  const goth = tone === 'goth', dk = base !== 'light';
+  const gh = (h + 30) % 360, ch = (h + 330) % 360, g = s / 100;
+  const cl = (x, a, b) => Math.max(a, Math.min(b, x));
+  const T = (b) => b * g * (goth ? 1 : 0.7);
+  const c = hslToHex;
+  let t;
+  if (base === 'dark') t = { paper: c(h, T(30), goth ? 7 : 11), paperDark: c(h, T(30), goth ? 11 : 16), card: c(h, T(30), goth ? 11 : 16),
+    ink: c(h, T(30), goth ? 86 : 90), muted: c(h, T(20), goth ? 55 : 62), line: c(h, T(26), goth ? 20 : 26), header: c(h, T(36), goth ? 5 : 19),
+    softGreen: c(h, T(42), 16), softGreenBright: c(h, T(42), 22), softRed: c(ch, T(42), 16) };
+  else if (base === 'black') t = { paper: '#000000', paperDark: c(h, T(30), 6), card: c(h, T(28), 7),
+    ink: c(h, T(30), goth ? 86 : 90), muted: c(h, T(20), goth ? 52 : 58), line: c(h, T(24), 18), header: '#000000',
+    softGreen: c(h, T(40), 12), softGreenBright: c(h, T(40), 18), softRed: c(ch, T(40), 12) };
+  else t = { paper: c(h, T(30), goth ? 93 : 97), paperDark: c(h, T(26), goth ? 87 : 92), card: c(h, T(20), goth ? 97 : 100),
+    ink: c(h, T(40), goth ? 9 : 20), muted: c(h, T(16), goth ? 40 : 52), line: c(h, T(22), goth ? 74 : 84),
+    softGreen: c(h, T(48), 95), softGreenBright: c(h, T(48), 91), softRed: c(ch, T(48), 92) };
+  if (goth) {
+    const neutral = s < 8, d = s * 0.9;
+    t.accent = c(h, s, cl(l, 6, 60));
+    t.gold = neutral ? c(h, 0, dk ? 62 : 40) : c(gh, d, dk ? 58 : 38);
+    t.correct = neutral ? c(h, 0, dk ? 72 : 30) : c(h, d, dk ? 50 : 36);
+    t.wrong = neutral ? c(h, 0, dk ? 36 : 58) : c(ch, d, dk ? 34 : 26);
+    if (!dk) t.header = c(h, s, cl(l, 6, 40));
+  } else {
+    const d = cl(s, 18, 75);
+    t.accent = c(h, s, cl(l, 35, 86));
+    t.gold = c(gh, d, dk ? cl(l, 64, 82) : cl(l - 14, 48, 70));
+    t.correct = c(h, d, dk ? cl(l + 4, 62, 84) : cl(l - 8, 50, 74));
+    t.wrong = c(ch, d, dk ? cl(l - 6, 56, 76) : cl(l - 18, 44, 66));
+    if (!dk) t.header = t.accent;
+  }
+  return t;
+}
+function deriveTheme(accentHex, base, tone) {
+  if (tone === 'pastel' || tone === 'goth') return deriveTone(accentHex, base, tone);
   const rgb = hexToRgb(accentHex) || hexToRgb('#6b4a8f');
   const { h, s, l } = rgbToHsl(rgb);
   const goldH = (h + 30) % 360;
@@ -513,6 +555,7 @@ function deriveTheme(accentHex, base) {
 const THEME_KEY = "kanji-theme";           // 'light' | 'dark' | 'custom'
 const CUSTOM_ACCENT_KEY = "kanji-custom-accent";
 const CUSTOM_BASE_KEY = "kanji-custom-base"; // 'light' | 'dark'
+const CUSTOM_TONE_KEY = "kanji-custom-tone"; // 'vibrant' (default) | 'pastel' | 'goth'
 const PALETTE_KEY = "kanji-custom-palette";  // user's saved accent swatches
 const MODE_KEY = "kanji-mode";
 const STUDY_TYPES_KEY = "kanji-study-types"; // which practice types are enabled
@@ -528,6 +571,11 @@ let _zhUl = { from: null, to: '#2f9e9e', pair: '#b06a8a' };
 function _underlines() {
   if (_zhUl.from !== C.gold) {
     const rgb = hexToRgb(C.gold), hsl = rgb && rgbToHsl(rgb);
+    const lim = (x) => Math.max(15, Math.min(90, x));
+    // A colourless palette (Goth with black, white or grey) has no hue to turn: the three
+    // underlines are told apart by brightness instead.
+    if (hsl && hsl.s < 5) _zhUl = { from: C.gold, to: hslToHex(hsl.h, 0, lim(hsl.l - 24)), pair: hslToHex(hsl.h, 0, lim(hsl.l + 18)) };
+    else
     _zhUl = { from: C.gold, to: hsl ? hslToHex(hsl.h + 180, hsl.s, hsl.l) : '#2f9e9e', pair: hsl ? hslToHex(hsl.h + 90, hsl.s, hsl.l) : '#b06a8a' };
   }
   return _zhUl;
@@ -609,11 +657,15 @@ function loadTheme() {
 }
 function loadCustomAccent() { return localStorage.getItem(CUSTOM_ACCENT_KEY) || "#6b4a8f"; }
 function loadCustomBase() { const b = localStorage.getItem(CUSTOM_BASE_KEY); return (b === "light" || b === "black") ? b : "dark"; }
+function loadCustomTone() { const t = localStorage.getItem(CUSTOM_TONE_KEY); return (t === "pastel" || t === "goth") ? t : "vibrant"; }
+let _toneNow = 'vibrant';                     // the tone of the colours now on screen
 function paletteFor(name) {
+  _toneNow = name === "custom" ? loadCustomTone() : 'vibrant';
   if (name === "dark") return DARK;
-  if (name === "custom") return deriveTheme(loadCustomAccent(), loadCustomBase());
+  if (name === "custom") return deriveTheme(loadCustomAccent(), loadCustomBase(), _toneNow);
   return LIGHT;
 }
+function hexLight(hex) { const r = hexToRgb(hex); return r ? rgbToHsl(r).l : 50; }
 // C is a live object; its properties are swapped when the theme changes.
 const C = { ...paletteFor(loadTheme()) };
 function applyTheme(name) {
@@ -854,22 +906,27 @@ let _pairedJa = new Set(), _pairedZh = new Set();
 // The other half of each pair: the word you saved yourself, whose counterpart was added for it.
 let _pairMateJa = new Set(), _pairMateZh = new Set();
 const wordVia = (it) => (it && it.via) || null;
-// A word that is the same word in both languages gets the pair underline, saved or not:
-// two characters or more, matched by the same strict rule that decides what gets added
-// as a counterpart. Saved pairs count whatever their length.
+// A word that is the same word in both languages gets the pair underline, saved or not,
+// matched by the strict rule. (Only words of two characters or more are also ADDED as a
+// counterpart: see pairToJa / pairToZh.)
 const _sharedZh = new Map(), _sharedJa = new Map();
 function zhIsShared(w) {
   if (!w) return false;
   if (_pairedZh.has(w)) return true;
-  if (!jmdictIndex || !cedictData || [...w].length < 2) return false;
+  if (!jmdictIndex || !cedictData) return false;
   let v = _sharedZh.get(w);
-  if (v === undefined) { v = !!jaEquivalentOf(w, (_cedictEntry(w) || {}).trad, true); _sharedZh.set(w, v); }
+  if (v === undefined) {
+    const trad = (_cedictEntry(w) || {}).trad;
+    // One hanzi also counts when its kanji lives in Japanese words (its "Found in:" list).
+    v = !!jaEquivalentOf(w, trad, true) || ([...w].length === 1 && jaFoundIn(w, trad).length > 0);
+    _sharedZh.set(w, v);
+  }
   return v;
 }
 function jaIsShared(w) {
   if (!w) return false;
   if (_pairedJa.has(w)) return true;
-  if (!cedictData || [...w].length < 2 || ![...w].every(isHanChar)) return false;
+  if (!cedictData || ![...w].every(isHanChar)) return false;
   let v = _sharedJa.get(w);
   if (v === undefined) { v = !!zhEquivalentOf(w, true); _sharedJa.set(w, v); }
   return v;
@@ -1555,9 +1612,43 @@ function jaEquivalentOf(simp, trad, forAdding) {
     const meanings = [];
     (e.senses || []).forEach(x => (x.glosses || []).forEach(g => { if (meanings.length < 5) meanings.push(g); }));
     if (!meanings.length) continue;
-    return { word: (usual && [...primary].every(isHanChar)) ? primary : form, reading: e.reading || '', meanings };
+    return { word: (usual && [...primary].every(isHanChar)) ? primary : form, reading: e.reading || '', meanings, sentences: jaEntrySentences(e) };
   }
   return null;
+}
+// The sentences a Japanese word is saved with: its first dictionary examples (as "Add" does).
+function jaEntrySentences(e) {
+  const out = [];
+  ((e && e.senses) || []).forEach(x => (x.examples || []).forEach(ex => { if (out.length < 3 && ex && ex.ja && !out.some(o => o.ja === ex.ja)) out.push({ ja: ex.ja, en: ex.en || null }); }));
+  return out;
+}
+// One hanzi's kanji as it is really used in Japanese: the words made of that kanji and
+// kana endings (望 -> 望む, 望み, 望ましい), usual spellings with example sentences only,
+// the most used first. Shown as "Found in:" under the Japanese side of a one-hanzi word.
+let _jaOkuri = null;
+function jaFoundIn(simp, trad) {
+  if (!jmdictIndex || !simp || [...simp].length !== 1 || !isHanChar(simp)) return [];
+  if (!_jaOkuri) {
+    _jaOkuri = {};
+    Object.keys(jmdictIndex).forEach(k => {
+      const cs = [...k];
+      if (cs.length < 2 || cs.length > 5 || !isHanChar(cs[0])) return;
+      if (!cs.slice(1).every(c => c >= '\u3041' && c <= '\u3096')) return;
+      (_jaOkuri[cs[0]] = _jaOkuri[cs[0]] || []).push(k);
+    });
+  }
+  const forms = [simp, trad ? toShinjitai(trad) : '', trad, toShinjitai(simp)].filter((f, k, a) => f && a.indexOf(f) === k);
+  const out = [];
+  forms.forEach(f => (_jaOkuri[f] || []).forEach(k => {
+    if (out.some(o => o.word === k)) return;
+    const e = (jmdictIndex[k] || []).find(x => (x.kanji || []).includes(k));
+    if (!e || (e.kanji || [])[0] !== k) return;
+    const n = (e.senses || []).reduce((t, x) => t + (x.examples || []).length, 0);
+    if (!n) return;
+    const meanings = (((e.senses || [])[0] || {}).glosses || []).slice(0, 2);
+    if (meanings.length) out.push({ word: k, reading: e.reading || '', meanings, n });
+  }));
+  return out.sort((a, b) => b.n - a.n).slice(0, 4);
 }
 function zhEquivalentOf(jaWord, forAdding) {
   if (!cedictData || !jaWord) return null;
@@ -2740,7 +2831,21 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
     jp = merged.length ? { whole: jp.whole || null, chars: merged }
                        : (jp.whole ? { whole: jp.whole } : null);
   }
-  if (!jp) return null;
+  const found = jaFoundIn(simp, trad);
+  if (!jp && !found.length) return null;
+  if (!jp) jp = {};
+  // "Found in:" the words this one kanji really lives in. Each opens as a Japanese word
+  // (where it can be added) when this place can open one.
+  const foundEl = (pad) => found.length ? React.createElement('div', { style: pad || {} },
+    React.createElement('div', { style: { fontSize: 12, color: C.muted, marginBottom: 2 } }, 'Found in:'),
+    found.map((f, i) => React.createElement('div', { key: f.word, style: { display: 'flex', alignItems: 'baseline', gap: 10, padding: '6px 0', borderTop: i ? `1px solid ${C.line}` : 'none' } },
+      React.createElement('span', { style: { flexShrink: 0, minWidth: 62 } },
+        React.createElement('span', onTapJa
+          ? { onClick: () => onTapJa({ basic: f.word, surface: f.word, reading: f.reading || '' }), title: 'Open this Japanese word',
+              style: { fontSize: 16, fontWeight: 600, color: C.ink, cursor: 'pointer', borderBottom: `1px dotted ${C.gold}`, paddingBottom: 1 } }
+          : { style: { fontSize: 16, fontWeight: 600, color: C.ink } }, f.word)),
+      React.createElement('span', { style: { fontSize: 12, color: C.muted, flexShrink: 0 } }, f.reading),
+      React.createElement('span', { style: { fontSize: 13, color: C.ink, flex: 1, minWidth: 0, lineHeight: 1.4 } }, f.meanings.join('; '))))) : null;
   // Small "open in Dictionary" button shown next to a Japanese word.
   // Only show when the word (or one of its kanji) is in the user's saved words,
   // so tapping never lands on an empty dictionary. Just an arrow.
@@ -2780,10 +2885,12 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
     const pad = { padding: '11px 13px' };
     return React.createElement('div', { style: { marginBottom: 12 } },
       React.createElement('div', { style: { fontSize: 11, color: C.gold, letterSpacing: 1, marginBottom: 7 } }, 'JAPANESE'),
-      React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, overflow: 'hidden', display: 'flex' } },
-        wholeEl && React.createElement('div', { style: { flex: 1, minWidth: 0, ...pad } }, wholeEl),
-        (wholeEl && charsEl) && React.createElement('div', { style: { width: 1, background: C.line } }),
-        charsEl && React.createElement('div', { style: { flex: 1, minWidth: 0, ...pad } }, charsEl)));
+      React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, overflow: 'hidden' } },
+        (wholeEl || charsEl) && React.createElement('div', { style: { display: 'flex' } },
+          wholeEl && React.createElement('div', { style: { flex: 1, minWidth: 0, ...pad } }, wholeEl),
+          (wholeEl && charsEl) && React.createElement('div', { style: { width: 1, background: C.line } }),
+          charsEl && React.createElement('div', { style: { flex: 1, minWidth: 0, ...pad } }, charsEl)),
+        foundEl({ ...pad, borderTop: (wholeEl || charsEl) ? `1px solid ${C.line}` : 'none' })));
   }
   return React.createElement('div', { style: divider ? { marginTop: 14, paddingTop: 12, borderTop: `1px solid ${C.line}` } : { marginBottom: 12 } },
     jp.whole && React.createElement('div', { style: { marginBottom: jp.chars ? 12 : 0 } },
@@ -2798,8 +2905,10 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
         // In the popup the word itself is tappable, so it needs no arrow.
         onTapJa ? null : dictBtn(jp.whole.word)
       ),
-      React.createElement('div', { style: { fontSize: 14, color: C.ink, marginTop: 2, lineHeight: 1.5 } }, jp.whole.meanings.join('; '))
+      React.createElement('div', { style: { fontSize: 14, color: C.ink, marginTop: 2, lineHeight: 1.5 } }, jp.whole.meanings.join('; ')),
+      foundEl({ marginTop: 10 })
     ),
+    (!jp.whole && !jp.chars && found.length) && React.createElement('div', { style: { fontSize: 11, color: C.gold, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE'),
     jp.chars && React.createElement('div', null,
       React.createElement('div', { style: { fontSize: 11, color: C.gold, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE (by character)'),
       React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
@@ -2816,7 +2925,8 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
           React.createElement('div', { style: { fontSize: 13, color: C.ink, marginTop: 1, lineHeight: 1.4 } }, c.meanings.join(c.kanji ? ', ' : '; '))
         ))
       )
-    )
+    ),
+    !jp.whole && foundEl({ marginTop: jp.chars ? 10 : 0 })
   );
 }
 
@@ -2970,7 +3080,9 @@ function bestText(bg) {
 function btn(bg, color, extra) {
   // If the caller asked for white text, auto-swap to dark when bg is too light.
   const txt = color === 'white' ? bestText(bg) : color;
-  return { flex: 1, padding: '13px 8px', borderRadius: 8, border: `2px solid ${bg}`,
+  // Goth: a button nearly as dark (or light) as the card behind it keeps a visible edge.
+  const edge = (_toneNow === 'goth' && typeof bg === 'string' && bg[0] === '#' && Math.abs(hexLight(bg) - hexLight(C.card)) < 12) ? C.line : bg;
+  return { flex: 1, padding: '13px 8px', borderRadius: 8, border: `2px solid ${edge}`,
     background: bg, color: txt, fontSize: 14, cursor: 'pointer', fontWeight: 600, ...(extra||{}) };
 }
 
@@ -3867,7 +3979,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
 
 // -- Account screen - full page for sync ID management --------------------
 function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDeleteAll, sessionSize, onSessionSize, masteryTarget, onMasteryTarget,
-    theme, onSetTheme, customAccent, customBase, onSetCustomColors, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, hideFurigana, onToggleHideFurigana, hidePinyin, onToggleHidePinyin, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
+    theme, onSetTheme, customAccent, customBase, customTone, onSetCustomColors, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, hideFurigana, onToggleHideFurigana, hidePinyin, onToggleHidePinyin, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
   const [userId, setUserIdState] = React.useState(getUserId());
   const [input, setInput] = React.useState('');
   const [copied, setCopied] = React.useState(false);
@@ -3906,24 +4018,28 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
     });
   };
 
-  // Theme selector: Light / Dark / Custom
+  // Appearance: a palette of colours to pick from, then two small switches: the mode
+  // (light / dark / blackout) and the tone (how the colours are worked out from the pick).
+  // Reset goes back to the app's original theme and nothing else.
+  const isCustom = theme === 'custom';
+  const themePill = (title, opts, cur, pick) => React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10 } },
+    React.createElement('div', { style: { fontSize: 12, color: C.muted, minWidth: 36, textAlign: 'right' } }, title),
+    React.createElement('div', { style: { display: 'inline-flex', borderRadius: 999, overflow: 'hidden', border: `1px solid ${C.line}` } },
+      opts.map(([v, label]) => { const on = isCustom && cur === v;
+        return React.createElement('button', { key: v, onClick: () => pick(v),
+          style: { padding: '5px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: on ? 600 : 400,
+            background: on ? C.accent : 'transparent', color: on ? bestText(C.accent) : C.muted } }, label); })));
   const themeSelector = React.createElement('div', { style: { marginBottom: 28 } },
     React.createElement('div', { style: { fontSize: 14, fontWeight: 600, color: C.ink, marginBottom: 10 } }, 'Appearance'),
-    React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: theme === 'custom' ? 14 : 0 } },
-      ['light', 'dark', 'custom'].map(t =>
-        React.createElement('button', { key: t, onClick: () => t === 'custom' ? onSetCustomColors(accentDraft, customBase) : onSetTheme(t),
-          style: { flex: 1, padding: '10px', borderRadius: 8, textTransform: 'capitalize',
-            border: `2px solid ${theme === t ? C.accent : C.line}`,
-            background: theme === t ? C.accent : C.card,
-            color: theme === t ? 'white' : C.ink, fontWeight: 600, cursor: 'pointer', fontSize: 13 } }, t)
-      )
-    ),
-    theme === 'custom' && React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14 } },
-      React.createElement('div', { style: { display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom: 10 } },
+    React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14 } },
+      React.createElement('div', { style: { display:'flex', justifyContent:'space-between', alignItems:'center', gap: 8, marginBottom: 10 } },
         React.createElement('div', { style: { fontSize: 12, color: C.muted } }, 'Liven up your study with a personal palette.'),
-        React.createElement('button', { onClick: () => setEditPalette(e => !e),
-          style: { background:'none', border:'none', color: editPalette ? C.accent : C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } },
-          editPalette ? 'Done' : 'Edit')
+        React.createElement('div', { style: { display:'flex', gap: 8, flex: 'none' } },
+          React.createElement('button', { onClick: () => onSetTheme('light'),
+            style: { background:'none', border:'none', color: C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } }, 'Reset'),
+          React.createElement('button', { onClick: () => setEditPalette(e => !e),
+            style: { background:'none', border:'none', color: editPalette ? C.accent : C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } },
+            editPalette ? 'Done' : 'Edit'))
       ),
       React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: editPalette ? 12 : 8, marginBottom: 12 } },
         palette.map((hex, i) =>
@@ -3946,7 +4062,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
               )
             : React.createElement('button', { key: hex+i, onClick: () => { setAccentDraft(hex); onSetCustomColors(hex, customBase); },
                 style: { width: 32, height: 32, borderRadius: '50%', background: hex, cursor: 'pointer',
-                  border: `2px solid ${customAccent === hex ? C.ink : 'transparent'}`, boxShadow: '0 1px 2px rgba(0,0,0,0.2)' } })
+                  border: `2px solid ${(isCustom && customAccent === hex) ? C.ink : 'transparent'}`, boxShadow: '0 1px 2px rgba(0,0,0,0.2)' } })
         )
       ),
       React.createElement('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 } },
@@ -3962,15 +4078,9 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
         React.createElement('button', { onClick: addSwatch,
           style: { ...btn(C.accent, 'white'), flex: 'unset', padding: '8px 14px' } }, 'Add')
       ),
-      React.createElement('div', { style: { display: 'flex', gap: 8 } },
-        [['light','Light'], ['dark','Dark'], ['black','Blackout']].map(([b,label]) =>
-          React.createElement('button', { key: b, onClick: () => onSetCustomColors(null, b),
-            style: { flex: 1, padding: '8px', borderRadius: 6,
-              border: `2px solid ${customBase === b ? C.accent : C.line}`,
-              background: customBase === b ? C.accent : C.paper,
-              color: customBase === b ? 'white' : C.ink, fontWeight: 600, cursor: 'pointer', fontSize: 12 } }, label)
-        )
-      )
+      React.createElement('div', { style: { borderTop: `1px solid ${C.line}`, paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
+        themePill('Mode', [['light','Light'], ['dark','Dark'], ['black','Blackout']], customBase, (v) => onSetCustomColors(isCustom ? null : accentDraft, v)),
+        themePill('Tone', [['vibrant','Vibrant'], ['pastel','Pastel'], ['goth','Goth']], customTone, (v) => onSetCustomColors(isCustom ? null : accentDraft, null, v)))
     )
   );
 
@@ -4545,9 +4655,11 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
       {/* Active count (left) + actions/sort (right) */}
       <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, marginTop:-6 }}>
         <div style={{ display:'flex', alignItems:'center', gap:4, flexShrink:0 }}>
+        {/* Both small filters share one fixed height: the number and the character come from
+            different fonts, which otherwise makes the boxes different heights. */}
         <button title="Show only your active list"
           onClick={()=>setFilter(f => f==='active' ? 'all' : 'active')}
-          style={{ fontSize:12, cursor:'pointer', flexShrink:0, borderRadius:6, padding:'4px 9px',
+          style={{ fontSize:12, cursor:'pointer', flexShrink:0, borderRadius:6, padding:'0 9px', height:27, boxSizing:'border-box', display:'inline-flex', alignItems:'center', justifyContent:'center', lineHeight:1,
             background: filter==='active' ? C.gold : 'transparent',
             color: filter==='active' ? bestText(C.gold) : C.muted,
             opacity: filter==='active' ? 1 : 0.7,
@@ -4556,7 +4668,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
         </button>
         {setEqOnly && <button title={isZh ? 'Show only words that are also Japanese words' : 'Show only words that are also Chinese words'}
           onClick={()=>setEqOnly(v => !v)}
-          style={{ fontSize:12, cursor:'pointer', flexShrink:0, borderRadius:6, padding:'4px 6px',
+          style={{ fontSize:12, cursor:'pointer', flexShrink:0, borderRadius:6, padding:'0 6px', height:27, boxSizing:'border-box', display:'inline-flex', alignItems:'center', justifyContent:'center', lineHeight:1,
             background: eqOnly ? C.gold : 'transparent',
             color: eqOnly ? bestText(C.gold) : C.muted,
             opacity: eqOnly ? 1 : 0.7,
@@ -5687,7 +5799,7 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
 
   // -- Library -----------------------------------------------------------
   if (view === 'library') {
-    const readFill = (C.paperDark || '').toLowerCase() !== (C.card || '').toLowerCase() ? C.paperDark : C.paper;
+    const readFill = Math.abs(hexLight(C.paperDark) - hexLight(C.card)) >= 3 ? C.paperDark : C.paper;
     const opened = libOpened || {};
     const byAdded = (a, b) => (b.it.ts || 0) - (a.it.ts || 0) || a.k - b.k;
     const shown = (topicFilter ? library.filter(it => it.topic === topicFilter) : library)
@@ -8291,17 +8403,20 @@ function App() {
   // when there is one and it is not in that list yet.
   const pairToJa = (zhWord) => {
     Promise.all([initCedict(), initDictionary()]).then(() => {
+      if ([...zhWord].length < 2) return;                 // one character: coloured in texts, never added by itself
       const ja = jaEquivalentOf(zhWord, (_cedictEntry(zhWord) || {}).trad, true);
       if (!ja) return;
       setItems(prev => {
         if (!prev || prev.some(x => x.word === ja.word)) return prev;
-        const next = [...prev, { id: `pair-${ja.word}-${Date.now()}`, word: ja.word, reading: ja.reading || '', meanings: (ja.meanings || []).slice(0, 4), sentences: [], sentence: null, sentenceEn: null, via: 'zh' }];
+        const sents = ja.sentences || [];
+        const next = [...prev, { id: `pair-${ja.word}-${Date.now()}`, word: ja.word, reading: ja.reading || '', meanings: (ja.meanings || []).slice(0, 4), sentences: sents, sentence: sents[0] ? sents[0].ja : null, sentenceEn: sents[0] ? sents[0].en : null, via: 'zh' }];
         storageSet(WORDS_KEY, next);
         return next;
       });
     });
   };
   const pairToZh = (jaWord) => {
+    if ([...(jaWord || '')].length < 2) return;           // one character: never added by itself
     initCedict().then(() => {
       const e = zhEquivalentOf(jaWord, true);
       if (e) addZhOnly({ word: e.simp, reading: e.pinyin, meanings: e.defs, via: 'ja' });
@@ -8364,6 +8479,7 @@ function App() {
   const [theme, setTheme] = useState(loadTheme);
   const [customAccent, setCustomAccent] = useState(loadCustomAccent);
   const [customBase, setCustomBase] = useState(loadCustomBase);
+  const [customTone, setCustomTone] = useState(loadCustomTone);
   const [readRaw, setReadRaw] = useState('');
   const [readProcessed, setReadProcessed] = useState(null);
   const [furigana, setFuriganaState] = useState(() => localStorage.getItem('kanji-furigana') !== 'off');
@@ -8597,9 +8713,10 @@ function App() {
   const [wordsSortDir, setWordsSortDir] = useState(1);
   const [wordsSortNonce, setWordsSortNonce] = useState(0);
   const setThemeMode = (next) => { applyTheme(next); setTheme(next); };
-  const setCustomColors = (accent, base) => {
+  const setCustomColors = (accent, base, tone) => {
     if (accent != null) { localStorage.setItem(CUSTOM_ACCENT_KEY, accent); setCustomAccent(accent); }
     if (base != null) { localStorage.setItem(CUSTOM_BASE_KEY, base); setCustomBase(base); }
+    if (tone != null) { localStorage.setItem(CUSTOM_TONE_KEY, tone); setCustomTone(tone); }
     applyTheme('custom'); setTheme('custom');
   };
   useEffect(() => { applyTheme(theme); }, []);
@@ -8666,9 +8783,9 @@ function App() {
       else if (k === LIBRARY_KEY) { if (Array.isArray(v)) setLibrary(v); }
       else if (k === HISTORY_KEY) { if (Array.isArray(v)) setHistory(v); }
       else if (k === LIB_OPENED_KEY) { if (v && typeof v === 'object') setLibOpened(prev => mergeOpened(prev, v)); }
-      else if (k === THEME_KEY || k === CUSTOM_ACCENT_KEY || k === CUSTOM_BASE_KEY) {
+      else if (k === THEME_KEY || k === CUSTOM_ACCENT_KEY || k === CUSTOM_BASE_KEY || k === CUSTOM_TONE_KEY) {
         const t = loadTheme();
-        applyTheme(t); setTheme(t); setCustomAccent(loadCustomAccent()); setCustomBase(loadCustomBase()); setPaneTick(n => n + 1);
+        applyTheme(t); setTheme(t); setCustomAccent(loadCustomAccent()); setCustomBase(loadCustomBase()); setCustomTone(loadCustomTone()); setPaneTick(n => n + 1);
       }
     };
     window.addEventListener('storage', on);
@@ -9040,6 +9157,28 @@ function App() {
     }).catch(() => {});
     return () => { alive = false; };
   }, [items, zhWords]);
+  // Once on each device: Japanese counterparts that were added without a sentence (before
+  // they came with one) get their dictionary sentences. Only added words with no sentence.
+  useEffect(() => {
+    if (!ready || !items || !items.some(x => x.via === 'zh' && !(x.sentences || []).length && !x.sentence)) return;
+    try { if (localStorage.getItem('kanji-pair-sentfill-v1')) return; localStorage.setItem('kanji-pair-sentfill-v1', '1'); } catch (e) { return; }
+    initDictionary().then(() => {
+      setItems(prev => {
+        let changed = false;
+        const next = (prev || []).map(x => {
+          if (x.via !== 'zh' || (x.sentences || []).length || x.sentence) return x;
+          const e = (jmdictIndex[x.word] || []).find(y => (y.kanji || []).includes(x.word));
+          const sents = jaEntrySentences(e);
+          if (!sents.length) return x;
+          changed = true;
+          return { ...x, sentences: sents, sentence: sents[0].ja, sentenceEn: sents[0].en };
+        });
+        if (!changed) return prev;
+        storageSet(WORDS_KEY, next);
+        return next;
+      });
+    }).catch(() => {});
+  }, [ready, items]);
   // Once on each device: the Chinese words saved before pairing existed get their Japanese
   // counterparts too (the first time the Words tab is opened after the update).
   useEffect(() => {
@@ -9048,12 +9187,12 @@ function App() {
     const list = zhWords.map(w => w.word);
     Promise.all([initCedict(), initDictionary()]).then(() => {
       const found = [];
-      list.forEach(w => { const ja = jaEquivalentOf(w, (_cedictEntry(w) || {}).trad, true); if (ja && !found.some(x => x.word === ja.word)) found.push(ja); });
+      list.forEach(w => { if ([...w].length < 2) return; const ja = jaEquivalentOf(w, (_cedictEntry(w) || {}).trad, true); if (ja && !found.some(x => x.word === ja.word)) found.push(ja); });
       if (!found.length) return;
       let n = 0;
       setItems(prev => {
         const have = new Set((prev || []).map(x => x.word));
-        const add = found.filter(ja => !have.has(ja.word)).map((ja, k) => ({ id: `pair-${ja.word}-${Date.now()}-${k}`, word: ja.word, reading: ja.reading || '', meanings: (ja.meanings || []).slice(0, 4), sentences: [], sentence: null, sentenceEn: null, via: 'zh' }));
+        const add = found.filter(ja => !have.has(ja.word)).map((ja, k) => ({ id: `pair-${ja.word}-${Date.now()}-${k}`, word: ja.word, reading: ja.reading || '', meanings: (ja.meanings || []).slice(0, 4), sentences: ja.sentences || [], sentence: (ja.sentences || [])[0] ? ja.sentences[0].ja : null, sentenceEn: (ja.sentences || [])[0] ? ja.sentences[0].en : null, via: 'zh' }));
         n = add.length;
         if (!add.length) return prev;
         const next = [...(prev || []), ...add];
@@ -9216,7 +9355,7 @@ function App() {
       onExportZh: zhWords.length ? () => exportWordsOf(zhWords, 'chinese') : null, onDeleteAll: items ? deleteAll : null,
       sessionSize, onSessionSize:setSessionSize,
       masteryTarget, onMasteryTarget:setMasteryTarget,
-      theme, onSetTheme:setThemeMode, customAccent, customBase, onSetCustomColors:setCustomColors,
+      theme, onSetTheme:setThemeMode, customAccent, customBase, customTone, onSetCustomColors:setCustomColors,
       lastSync, syncing, syncNote, onCheck:checkAgainstCloud, onPushToCloud:pushToCloud, onPullFromCloud:pullFromCloud,
       studyTypes, onToggleStudyType:toggleStudyType,
       reviewMastered, onToggleReviewMastered:toggleReviewMastered,
@@ -9414,7 +9553,7 @@ function SplitShell() {
       try { sessionStorage.removeItem(SPLIT_FLAG); } catch (e) {}
       location.reload();
     };
-    const onStore = (ev) => { if (ev.key === THEME_KEY || ev.key === CUSTOM_ACCENT_KEY || ev.key === CUSTOM_BASE_KEY) { applyTheme(loadTheme()); tick(n => n + 1); } };
+    const onStore = (ev) => { if (ev.key === THEME_KEY || ev.key === CUSTOM_ACCENT_KEY || ev.key === CUSTOM_BASE_KEY || ev.key === CUSTOM_TONE_KEY) { applyTheme(loadTheme()); tick(n => n + 1); } };
     window.addEventListener('message', onMsg); window.addEventListener('storage', onStore);
     return () => { window.removeEventListener('message', onMsg); window.removeEventListener('storage', onStore); };
   }, []);
