@@ -5000,27 +5000,37 @@ function helpOpenFor(bookId) {
 // block has one).
 function helpPoints(text) {
   return String(text || '').split(/\n\s*\n/).map(b => b.split('\n').map(l => l.trim()).filter(Boolean)).filter(l => l.length)
-    .map(l => l.length >= 2 ? { piece: l[0], lines: l.slice(1) } : { piece: '', lines: l });
+    // A block's first line is the quoted piece when it is (mostly) the original language;
+    // a block that is one line, or starts in English, is more explanation.
+    .map(l => (l.length >= 2 && helpIsOriginal(l[0])) ? { piece: l[0], lines: l.slice(1) } : { piece: '', lines: l });
+}
+function helpIsOriginal(line) {
+  const cs = [...String(line || '').replace(/\s/g, '')];
+  if (!cs.length) return false;
+  const n = cs.filter(c => /[\u3040-\u30ff\u3400-\u9fff，。、；：！？…—·“”‘’《》「」『』（）]/.test(c)).length;
+  return n / cs.length >= 0.6;
 }
 // The same explanation in the markup saved texts use, done here and not left to Claude:
-// the paragraph as a second-level heading, each quoted piece in bold, and every run of
-// Chinese marked as Chinese (zh> for a whole line, zh{...} inside English).
+// the paragraph as a second-level heading, each quoted piece as a third-level one (so both
+// show in the text's Contents), and every run of Chinese marked as Chinese (zh> for a
+// whole line, zh{...} inside English).
 function helpFormat(para, text, zh) {
-  const zhRuns = (l) => zh ? l.replace(/[\u3400-\u9fff](?:[\u3400-\u9fff，、；：·—…“”‘’《》]*[\u3400-\u9fff])?/g, m => `zh{${m}}`) : l;
+  const zhRuns = (l) => zh ? l.replace(/[\u3400-\u9fff](?:[\u3400-\u9fff，、；：·—…“”‘’《》]*[\u3400-\u9fff])?…*/g, m => `zh{${m}}`) : l;
   const out = ['## ' + (zh ? 'zh> ' : '') + String(para || '').replace(/^zh>\s?/, '').replace(/\s*\n\s*/g, ' ').trim()];
   helpPoints(text).forEach(pt => {
     out.push('');
-    if (pt.piece) out.push('**' + (zh ? `zh{${pt.piece}}` : pt.piece) + '**');
+    if (pt.piece) out.push('### ' + (zh ? 'zh> ' : '') + pt.piece);
     pt.lines.forEach(l => out.push(zhRuns(l)));
   });
   return out.join('\n');
 }
-// Put a formatted block into a text under its "# Book · Chapter" heading: at the end of
-// that heading's part when the text already has it (never a second heading), otherwise
-// the heading and the block go at the end.
-function helpInsert(oldText, head, block) {
+// Put a formatted block into a text under its chapter heading: at the end of that
+// heading's part when the text already has it (never a second heading), otherwise the
+// heading and the block go at the end. oldHead = the heading as it was written at first
+// ("# Book · Chapter"), still recognised.
+function helpInsert(oldText, head, block, oldHead) {
   const old = String(oldText || ''), lines = old.split('\n');
-  const at = lines.findIndex(l => l.trim() === head);
+  const at = lines.findIndex(l => l.trim() === head || (oldHead && l.trim() === oldHead));
   if (at < 0) return (old.trim() ? old.replace(/\s+$/, '') + '\n\n' : '') + head + '\n\n' + block;
   let end = lines.length;
   for (let j = at + 1; j < lines.length; j++) if (/^#\s+/.test(lines[j])) { end = j; break; }
@@ -7072,12 +7082,13 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const kept = helpGet(book.id, ch, i);
     if (kept) setHelp({ i, text: kept.t });
   }, [paras, book.id, ch]);
-  const helpHead = `# ${book.title} · ${book.chapters[ch]}`;
+  // In a text the chapter is the heading (and a new text's title); the book is its tag.
+  const helpHead = `# ${book.chapters[ch]}`, helpHeadOld = `# ${book.title} · ${book.chapters[ch]}`;
   const helpSave = (target) => {
     if (!help || !help.text || !_libBridge) return;
     const block = helpFormat(helpPara(help.i), help.text, book.lang === 'zh');
-    if (target === 'new') _libBridge.add(`${book.title} · ${book.chapters[ch]}`, helpHead + '\n\n' + block);
-    else { const it = (_libBridge.list || []).find(x => x.id === target); if (!it) return; _libBridge.setText(it.id, helpInsert(it.text, helpHead, block)); }
+    if (target === 'new') _libBridge.add(book.chapters[ch], helpHead + '\n\n' + block, book.title);
+    else { const it = (_libBridge.list || []).find(x => x.id === target); if (!it) return; _libBridge.setText(it.id, helpInsert(it.text, helpHead, block, helpHeadOld)); }
     helpPut(book.id, ch, help.i, { saved: true }); setHelpTick(n => n + 1);
     setHelp({ ...help, picking: false, done: target === 'new' ? 'Saved as a new text' : 'Saved' });
   };
@@ -8839,7 +8850,7 @@ function App() {
   // For the grammar helper in a book chapter: the saved texts to choose from, and saving into one.
   useEffect(() => {
     _libBridge = { list: library || [], opened: libOpened || {},
-      add: (title, text) => saveLibrary([{ id: `L-${Date.now()}`, ts: Date.now(), title, topic: '', text }, ...(library || [])]),
+      add: (title, text, topic) => saveLibrary([{ id: `L-${Date.now()}`, ts: Date.now(), title, topic: topic || '', text }, ...(library || [])]),
       setText: (id, text) => saveLibrary((library || []).map(it => it.id === id ? { ...it, text } : it)) };
   }, [library, libOpened]);
   const deleteLibrary = (id) => {
