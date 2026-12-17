@@ -4963,6 +4963,74 @@ async function fetchTranslation(text, zh, ctx) {
   } catch (e) { return { error: 'failed' }; }
 }
 
+// -- The grammar helper (book chapters, "Show helper") ----------------------
+// One paragraph's grammar, explained by Claude through the worker. Plain text comes back:
+// for each point the piece of the original on one line, its explanation on the next.
+async function fetchExplain(text, zh, ctx) {
+  try {
+    const res = await fetch(`${TATOEBA_PROXY}/explain`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, from: zh ? 'ZH' : 'JA', before: (ctx && ctx.before) || '', after: (ctx && ctx.after) || '' }) });
+    if (res.status === 429) return { error: 'quota' };
+    if (!res.ok) return { error: 'failed' };
+    const data = await res.json();
+    return (data && typeof data.text === 'string' && data.text.trim()) ? { text: data.text.trim() } : { error: 'failed' };
+  } catch (e) { return { error: 'failed' }; }
+}
+// An explanation is kept on this device for 24 hours (so asking again is free and
+// instant), then it is gone; saving it into a text is what keeps it.
+const HELPS_KEY = 'kanji-book-helps-v1';      // { "bookId|ch|para": { t, ts, saved? } }
+const HELP_LIFE = 24 * 3600 * 1000;
+function helpAll() {
+  const all = localGet(HELPS_KEY), now = Date.now(), out = {};
+  let dropped = false;
+  if (all && typeof all === 'object') Object.keys(all).forEach(k => { const e = all[k]; if (e && e.t && now - (e.ts || 0) < HELP_LIFE) out[k] = e; else dropped = true; });
+  if (dropped) localSet(HELPS_KEY, out);
+  return out;
+}
+function helpGet(bookId, ch, i) { return helpAll()[`${bookId}|${ch}|${i}`] || null; }
+function helpPut(bookId, ch, i, patch) { const all = helpAll(), k = `${bookId}|${ch}|${i}`; all[k] = { ...(all[k] || {}), ...patch }; localSet(HELPS_KEY, all); }
+// The explanations of one book that are not saved into a text yet: [{ ch, i, t, ts }].
+function helpOpenFor(bookId) {
+  const all = helpAll(), out = [];
+  Object.keys(all).forEach(k => { const [b, c, i] = k.split('|'); if (b === String(bookId) && !all[k].saved) out.push({ ch: +c, i: +i, t: all[k].t, ts: all[k].ts }); });
+  return out.sort((a, b) => a.ch - b.ch || a.i - b.i);
+}
+// The points of an explanation: [{ piece, lines }] (piece = the quoted original, when the
+// block has one).
+function helpPoints(text) {
+  return String(text || '').split(/\n\s*\n/).map(b => b.split('\n').map(l => l.trim()).filter(Boolean)).filter(l => l.length)
+    .map(l => l.length >= 2 ? { piece: l[0], lines: l.slice(1) } : { piece: '', lines: l });
+}
+// The same explanation in the markup saved texts use, done here and not left to Claude:
+// the paragraph as a second-level heading, each quoted piece in bold, and every run of
+// Chinese marked as Chinese (zh> for a whole line, zh{...} inside English).
+function helpFormat(para, text, zh) {
+  const zhRuns = (l) => zh ? l.replace(/[\u3400-\u9fff](?:[\u3400-\u9fff，、；：·—…“”‘’《》]*[\u3400-\u9fff])?/g, m => `zh{${m}}`) : l;
+  const out = ['## ' + (zh ? 'zh> ' : '') + String(para || '').replace(/^zh>\s?/, '').replace(/\s*\n\s*/g, ' ').trim()];
+  helpPoints(text).forEach(pt => {
+    out.push('');
+    if (pt.piece) out.push('**' + (zh ? `zh{${pt.piece}}` : pt.piece) + '**');
+    pt.lines.forEach(l => out.push(zhRuns(l)));
+  });
+  return out.join('\n');
+}
+// Put a formatted block into a text under its "# Book · Chapter" heading: at the end of
+// that heading's part when the text already has it (never a second heading), otherwise
+// the heading and the block go at the end.
+function helpInsert(oldText, head, block) {
+  const old = String(oldText || ''), lines = old.split('\n');
+  const at = lines.findIndex(l => l.trim() === head);
+  if (at < 0) return (old.trim() ? old.replace(/\s+$/, '') + '\n\n' : '') + head + '\n\n' + block;
+  let end = lines.length;
+  for (let j = at + 1; j < lines.length; j++) if (/^#\s+/.test(lines[j])) { end = j; break; }
+  const before = lines.slice(0, end).join('\n').replace(/\s+$/, ''), after = lines.slice(end).join('\n');
+  return before + '\n\n' + block + (after.trim() ? '\n\n' + after : '');
+}
+// Saved texts, for the helper's "Save": set by the app. { list, opened, add(title, text), setText(id, text) }
+let _libBridge = null;
+let _helpOpenAt = null;                        // { bookId, ch, i }: open this explanation when its chapter opens
+
 // Split into paragraphs on blank lines (two or more newlines), so extra blank
 // lines in the source become real paragraph spacing. Within a paragraph, single
 // newlines are kept as line breaks. Each paragraph is an array of lines.
@@ -6105,6 +6173,14 @@ function ClockIcon({ size }) {
     React.createElement('circle', { cx: 12, cy: 12, r: 8.5 }),
     React.createElement('path', { d: 'M12 7.5V12l3 2' }));
 }
+// The helper's "?": on its own beside a paragraph, in a circle for the book page's count.
+function HelpIcon({ size, ring }) {
+  return React.createElement('svg', { width: size || 15, height: size || 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: ring ? 1.8 : 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
+    ring && React.createElement('circle', { cx: 12, cy: 12, r: 9.2 }),
+    React.createElement('path', { d: ring ? 'M9.4 9.6a2.7 2.7 0 1 1 3.9 2.4c-.8.5-1.3 1-1.3 2' : 'M8 8.5a4 4 0 1 1 5.8 3.6c-1.2.7-1.8 1.5-1.8 3' }),
+    React.createElement('path', { d: ring ? 'M12 16.9v.1' : 'M12 19v.1' }));
+}
 function PlusIcon({ size }) {
   return React.createElement('svg', { width: size || 15, height: size || 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     strokeWidth: 2, strokeLinecap: 'round', style: { display: 'block' }, 'aria-hidden': true },
@@ -6973,6 +7049,75 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     bookLocalPut(nk, notesRef.current); bookPush(nk, notesRef.current);
     noteCountSync(notesRef.current);
   };
+  // The grammar helper: "?" beside a paragraph (when "Show helper" is on).
+  const [help, setHelp] = React.useState(null);   // { i, text?, loading?, error?, picking?, done? } while its box is open
+  const [, setHelpTick] = React.useState(0);
+  useBack(!!help, () => setHelp(null));
+  const helpPara = (i) => ((paras && paras[i]) || '').replace(/^zh>\s?/, '').trim();
+  const openHelp = (i) => {
+    const kept = helpGet(book.id, ch, i);
+    if (kept) { setHelp({ i, text: kept.t }); return; }
+    const src = helpPara(i);
+    if (!src) return;
+    setHelp({ i, loading: true });
+    fetchExplain(src, book.lang === 'zh', { before: i > 0 ? helpPara(i - 1) : '', after: helpPara(i + 1) }).then(r => {
+      if (r.text) { helpPut(book.id, ch, i, { t: r.text, ts: Date.now() }); setHelpTick(n => n + 1); }
+      setHelp(h => (h && h.i === i && h.loading) ? (r.text ? { i, text: r.text } : { i, error: r.error }) : h);
+    });
+  };
+  // Came here from the book page's list of explanations: open that one.
+  React.useEffect(() => {
+    if (!paras || notesOnly || !_helpOpenAt || _helpOpenAt.bookId !== book.id || _helpOpenAt.ch !== ch) return;
+    const i = _helpOpenAt.i; _helpOpenAt = null;
+    const kept = helpGet(book.id, ch, i);
+    if (kept) setHelp({ i, text: kept.t });
+  }, [paras, book.id, ch]);
+  const helpHead = `# ${book.title} · ${book.chapters[ch]}`;
+  const helpSave = (target) => {
+    if (!help || !help.text || !_libBridge) return;
+    const block = helpFormat(helpPara(help.i), help.text, book.lang === 'zh');
+    if (target === 'new') _libBridge.add(`${book.title} · ${book.chapters[ch]}`, helpHead + '\n\n' + block);
+    else { const it = (_libBridge.list || []).find(x => x.id === target); if (!it) return; _libBridge.setText(it.id, helpInsert(it.text, helpHead, block)); }
+    helpPut(book.id, ch, help.i, { saved: true }); setHelpTick(n => n + 1);
+    setHelp({ ...help, picking: false, done: target === 'new' ? 'Saved as a new text' : 'Saved' });
+  };
+  const helpCopy = () => {
+    if (!help || !help.text) return;
+    const txt = helpPara(help.i) + '\n\n' + help.text;
+    try { navigator.clipboard.writeText(txt).then(() => setHelp(h => h && { ...h, done: 'Copied' })).catch(() => {}); } catch (e) {}
+  };
+  const helpBox = help && (() => {
+    const b = (label, onClick, extra) => React.createElement('button', { key: label, onClick,
+      style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.muted, ...(extra || {}) } }, label);
+    const lang = book.lang === 'zh' ? 'zh-Hans' : 'ja';
+    const texts = help.picking ? [...((_libBridge && _libBridge.list) || [])].sort((x, y) => ((_libBridge.opened[y.id] || y.ts || 0) - (_libBridge.opened[x.id] || x.ts || 0))) : [];
+    const rowS = { padding: '9px 2px', borderTop: `1px solid ${C.line}`, fontSize: 14, color: C.ink, cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
+    return React.createElement('div', { onClick: () => setHelp(null),
+      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 330, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain' } },
+      React.createElement('div', { onClick: e => e.stopPropagation(),
+        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 420, maxHeight: '72vh', overflowY: 'auto', overscrollBehavior: 'contain', boxSizing: 'border-box' } },
+        React.createElement('div', { lang, style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 63, overflow: 'hidden', marginBottom: 10 } }, helpPara(help.i)),
+        help.picking
+          // Where to save it: a saved text (the last opened first), or a new one.
+          ? React.createElement('div', null,
+              React.createElement('div', { style: { fontSize: 12, color: C.muted, marginBottom: 4 } }, 'Add to'),
+              React.createElement('div', { onClick: () => helpSave('new'), style: { ...rowS, borderTop: 'none', color: C.accent, fontWeight: 600 } }, '+ New'),
+              texts.map(it => React.createElement('div', { key: it.id, onClick: () => helpSave(it.id), style: rowS }, it.title || 'Untitled')),
+              React.createElement('div', { style: { display: 'flex', marginTop: 10 } }, b('Cancel', () => setHelp({ ...help, picking: false }))))
+          : React.createElement('div', null,
+              help.loading && React.createElement('div', { style: { fontSize: 13, color: C.muted, padding: '14px 0', textAlign: 'center' } }, 'Asking…'),
+              help.error && React.createElement('div', { style: { fontSize: 13, color: C.wrong, padding: '10px 0' } },
+                help.error === 'quota' ? 'The translation account is out of credit or over its limit.' : 'Could not get an explanation. Try again in a moment.'),
+              help.text && React.createElement('div', { style: { borderTop: `1px solid ${C.line}`, paddingTop: 10 } },
+                helpPoints(help.text).map((pt, k) => React.createElement('div', { key: k, style: { marginTop: k ? 10 : 0 } },
+                  pt.piece && React.createElement('div', { lang, style: { fontSize: 15, lineHeight: 1.5, color: C.ink, overflowWrap: 'anywhere' } }, pt.piece),
+                  pt.lines.map((l, j) => React.createElement('div', { key: j, style: { fontSize: 13.5, lineHeight: 1.5, color: pt.piece ? C.muted : C.ink, overflowWrap: 'anywhere' } }, l))))),
+              React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 12, alignItems: 'center' } },
+                b('Close', () => setHelp(null)),
+                React.createElement('div', { style: { flex: 1, textAlign: 'center', fontSize: 12, color: C.muted } }, help.done || ''),
+                help.text && b('Copy', helpCopy),
+                help.text && b('Save', () => setHelp({ ...help, picking: true, done: '' }))))));
+  })();
   const noteBox = noteEdit && (() => {
     const had = !!bookNoteText(notes, noteEdit.i);
     const viewing = had && !noteEdit.edit;
@@ -7212,7 +7357,11 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
             arrow(tlOpen[i], '»')),
           // Notes (when "Show annotations" is on): coloured when this paragraph has one.
           (book.showNotes && !notesOnly) && React.createElement('button', { key: 'note', onClick: () => setNoteEdit({ i, text: noteText }), title: noteText ? 'Open note' : 'Add a note',
-            style: { ...sideBtn, color: noteText ? C.gold : C.muted, opacity: noteText ? 1 : 0.6 } }, noteText ? React.createElement(NoteIcon, { size: 15, written: true }) : React.createElement(PlusIcon, { size: 15 }))
+            style: { ...sideBtn, color: noteText ? C.gold : C.muted, opacity: noteText ? 1 : 0.6 } }, noteText ? React.createElement(NoteIcon, { size: 15, written: true }) : React.createElement(PlusIcon, { size: 15 })),
+          // The grammar helper (when "Show helper" is on): coloured while its explanation is kept.
+          (book.showHelper && !notesOnly) && (() => { const kept = !!helpGet(book.id, ch, i);
+            return React.createElement('button', { key: 'help', onClick: () => openHelp(i), title: kept ? 'Open the grammar explanation' : 'Explain the grammar',
+              style: { ...sideBtn, color: kept ? C.gold : C.muted, opacity: kept ? 1 : 0.6 } }, React.createElement(HelpIcon, { size: 15 })); })()
         ].filter(Boolean);
         if (!btns.length) return null;
         return React.createElement('div', out
@@ -7382,6 +7531,9 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
         React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Show annotations', pill(book.showNotes ? 'On' : 'Off', !!book.showNotes, () => onPatch({ showNotes: !book.showNotes }), 'notes')),
         React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Bookmark chapter', pill(marked ? 'On' : 'Off', marked,
           () => onPatch({ marks: marked ? (book.marks || []).filter(c => c !== ch) : [...(book.marks || []), ch].sort((a, b) => a - b) }), 'mark'))),
+      row('sw3',
+        React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Show helper', pill(book.showHelper ? 'On' : 'Off', !!book.showHelper, () => onPatch({ showHelper: !book.showHelper }), 'helper')),
+        null),
       hasTl && row('am', React.createElement('span', null, 'Auto-match paragraphs'), pill('Apply', false, autoMatch, 'am')),
       autoNote && React.createElement('div', null, autoNote),
       row('all', React.createElement('span', null, 'Whole chapter translation (MTL)'),
@@ -7492,7 +7644,8 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       : React.createElement('div', { ref: boxRef, style: { display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 64 } },
           reader,
           nav),
-    noteBox
+    noteBox,
+    helpBox
   );
 }
 
@@ -7975,12 +8128,15 @@ function BooksMode({ readerProps, onStudyFromText }) {
           // Every note in the book, and every bookmarked chapter.
           (() => {
             const nNotes = Object.values(book.notes || {}).reduce((a, n) => a + (n > 0 ? n : 0), 0), nMarks = (book.marks || []).filter(c => c < book.chapters.length).length;
-            if (!nNotes && !nMarks) return null;
+            // Grammar explanations kept for now (24 hours) and not saved into a text yet.
+            const nHelps = helpOpenFor(book.id).filter(h => h.ch < book.chapters.length).length;
+            if (!nNotes && !nMarks && !nHelps) return null;
             const ib = (key, title, icon, n, onClick) => React.createElement('button', { key, title, onClick,
               style: { background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0', color: C.gold, fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 } }, icon, n);
             return React.createElement('div', { style: { display: 'flex', gap: 16, marginTop: 8 } },
               nNotes > 0 && ib('n', 'All notes', React.createElement(NoteIcon, { size: 16, written: true }), nNotes, () => setListOpen('notes')),
-              nMarks > 0 && ib('m', 'Bookmarks', React.createElement(BookmarkIcon, { size: 14 }), nMarks, () => setListOpen('marks')));
+              nMarks > 0 && ib('m', 'Bookmarks', React.createElement(BookmarkIcon, { size: 14 }), nMarks, () => setListOpen('marks')),
+              nHelps > 0 && ib('h', 'Grammar explanations not saved yet', React.createElement(HelpIcon, { size: 16, ring: true }), nHelps, () => setListOpen('helps')));
           })()
         )
       ),
@@ -8067,6 +8223,28 @@ function BooksMode({ readerProps, onStudyFromText }) {
         const marks = (book.marks || []).filter(c => c < book.chapters.length);
         const total = noteChs.reduce((a, c) => a + book.notes[c], 0);
         const isNotes = listOpen === 'notes';
+        if (listOpen === 'helps') {
+          // Explanations still to save: tap one to open it at its paragraph.
+          const helps = helpOpenFor(book.id).filter(h => h.ch < book.chapters.length);
+          const left = (ts) => { const h = Math.max(1, Math.ceil((HELP_LIFE - (Date.now() - ts)) / 3600000)); return `${h}h left`; };
+          return React.createElement('div', { onClick: close,
+            style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' } },
+            React.createElement('div', { onClick: e => e.stopPropagation(),
+              style: { background: C.paper, borderRadius: '16px 16px 0 0', padding: '20px 20px 28px', width: '100%', maxWidth: 480, maxHeight: '85vh', overflowY: 'auto', boxSizing: 'border-box', overscrollBehavior: 'contain' } },
+              React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 4 } },
+                React.createElement('div', { style: { fontSize: 15, fontWeight: 700, color: C.ink } }, `${helps.length} explanation${helps.length === 1 ? '' : 's'}`),
+                React.createElement('button', { onClick: close, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted, padding: 0, lineHeight: 1 } }, '✕')),
+              React.createElement('div', { style: { fontSize: 12, color: C.muted, marginBottom: 12 } }, 'Kept for 24 hours. Save one into a text to keep it.'),
+              React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                helps.length ? helps.map(h => React.createElement('div', { key: h.ch + ':' + h.i,
+                  onClick: () => { setListOpen(null); _helpOpenAt = { bookId: book.id, ch: h.ch, i: h.i }; setPos(book.id, h.ch, h.i); setNav({ view: 'chapter', bookId: book.id, ch: h.ch }); },
+                  style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 8, padding: '10px 12px', cursor: 'pointer' } },
+                  React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 11, color: C.muted } },
+                    React.createElement('span', { style: { minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${h.ch + 1} · ${book.chapters[h.ch]}`),
+                    React.createElement('span', { style: { flexShrink: 0 } }, left(h.ts))),
+                  React.createElement('div', { style: { fontSize: 13, color: C.ink, marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, (helpPoints(h.t)[0] || {}).piece || h.t.slice(0, 60))))
+                : React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: 20, fontSize: 13 } }, 'Nothing waiting.'))));
+        }
         return React.createElement('div', { onClick: close,
           style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' } },
           React.createElement('div', { onClick: e => e.stopPropagation(),
@@ -8658,6 +8836,12 @@ function App() {
     return newId;
   };
   const updateLibrary = (id, patch) => saveLibrary(library.map(it => it.id === id ? { ...it, ...patch } : it));
+  // For the grammar helper in a book chapter: the saved texts to choose from, and saving into one.
+  useEffect(() => {
+    _libBridge = { list: library || [], opened: libOpened || {},
+      add: (title, text) => saveLibrary([{ id: `L-${Date.now()}`, ts: Date.now(), title, topic: '', text }, ...(library || [])]),
+      setText: (id, text) => saveLibrary((library || []).map(it => it.id === id ? { ...it, text } : it)) };
+  }, [library, libOpened]);
   const deleteLibrary = (id) => {
     return askConfirm('Delete this saved text?', { confirmLabel: 'Delete', danger: true })
       .then(ok => { if (!ok) return false; saveLibrary(library.filter(it => it.id !== id)); return true; });
