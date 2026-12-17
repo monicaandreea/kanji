@@ -465,12 +465,17 @@ function deriveTone(accentHex, base, tone) {
     const back = dk ? t.card : t.paperDark;
     const lum = (hex) => { const r = hexToRgb(hex); const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(r.r) + 0.7152 * f(r.g) + 0.0722 * f(r.b); };
     const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-    const seen = (H, S, L, need) => { let L2 = L, hex = c(H, S, L2); while (ratio(hex, back) < need && (dk ? L2 < 92 : L2 > 8)) { L2 += dk ? 2 : -2; hex = c(H, S, L2); } return hex; };
-    t.accent = seen(h, s, cl(l, 6, 60), 3.2);
-    t.gold = neutral ? seen(h, 0, dk ? 62 : 40, 3.2) : seen(gh, d, dk ? 58 : 38, 3.2);
-    t.correct = neutral ? seen(h, 0, dk ? 72 : 30, 3.2) : seen(h, d, dk ? 50 : 36, 3.2);
-    t.wrong = neutral ? seen(h, 0, dk ? 36 : 58, 2.6) : seen(ch, d, dk ? 34 : 26, 2.6);
-    t.muted = seen(h, T(20), dk ? (base === 'black' ? 52 : 55) : 40, 4.2);
+    // ...and, on a dark theme, never past Vibrant: Goth stays a step darker than the same
+    // colour in Vibrant, whatever the pick.
+    const vib = deriveTheme(accentHex, base);
+    const stop = (key) => { const r = hexToRgb(vib[key]); return (r ? rgbToHsl(r).l : 50) - 6; };
+    const seen = (key, H, S, L, need) => { const lim = stop(key); let L2 = dk ? Math.min(L, lim) : L, hex = c(H, S, L2);
+      while (ratio(hex, back) < need && (dk ? L2 + 2 <= lim : L2 > 8)) { L2 += dk ? 2 : -2; hex = c(H, S, L2); } return hex; };
+    t.accent = seen('accent', h, s, cl(l, 6, 60), 3.2);
+    t.gold = neutral ? seen('gold', h, 0, dk ? 62 : 40, 3.2) : seen('gold', gh, d, dk ? 58 : 38, 3.2);
+    t.correct = neutral ? seen('correct', h, 0, dk ? 72 : 30, 3.2) : seen('correct', h, d, dk ? 50 : 36, 3.2);
+    t.wrong = neutral ? seen('wrong', h, 0, dk ? 36 : 58, 2.6) : seen('wrong', ch, d, dk ? 34 : 26, 2.6);
+    t.muted = seen('muted', h, T(20), dk ? (base === 'black' ? 52 : 55) : 40, 4.2);
     if (!dk) t.header = c(h, s, cl(l, 6, 40));
   } else {
     const d = cl(s, 18, 75);
