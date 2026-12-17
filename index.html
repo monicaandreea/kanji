@@ -459,10 +459,18 @@ function deriveTone(accentHex, base, tone) {
     softGreen: c(h, T(48), 95), softGreenBright: c(h, T(48), 91), softRed: c(ch, T(48), 92) };
   if (goth) {
     const neutral = s < 8, d = s * 0.9;
-    t.accent = c(h, s, cl(l, 6, 60));
-    t.gold = neutral ? c(h, 0, dk ? 62 : 40) : c(gh, d, dk ? 58 : 38);
-    t.correct = neutral ? c(h, 0, dk ? 72 : 30) : c(h, d, dk ? 50 : 36);
-    t.wrong = neutral ? c(h, 0, dk ? 36 : 58) : c(ch, d, dk ? 34 : 26);
+    // These colours are also used for text and lines (labels, readings, button outlines), so
+    // each is kept just far enough from the surface behind it to be read: as dark as the
+    // pick allows on a dark theme (as light as it allows on a light one), and no darker.
+    const back = dk ? t.card : t.paperDark;
+    const lum = (hex) => { const r = hexToRgb(hex); const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(r.r) + 0.7152 * f(r.g) + 0.0722 * f(r.b); };
+    const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+    const seen = (H, S, L, need) => { let L2 = L, hex = c(H, S, L2); while (ratio(hex, back) < need && (dk ? L2 < 92 : L2 > 8)) { L2 += dk ? 2 : -2; hex = c(H, S, L2); } return hex; };
+    t.accent = seen(h, s, cl(l, 6, 60), 3.2);
+    t.gold = neutral ? seen(h, 0, dk ? 62 : 40, 3.2) : seen(gh, d, dk ? 58 : 38, 3.2);
+    t.correct = neutral ? seen(h, 0, dk ? 72 : 30, 3.2) : seen(h, d, dk ? 50 : 36, 3.2);
+    t.wrong = neutral ? seen(h, 0, dk ? 36 : 58, 2.6) : seen(ch, d, dk ? 34 : 26, 2.6);
+    t.muted = seen(h, T(20), dk ? (base === 'black' ? 52 : 55) : 40, 4.2);
     if (!dk) t.header = c(h, s, cl(l, 6, 40));
   } else {
     const d = cl(s, 18, 75);
