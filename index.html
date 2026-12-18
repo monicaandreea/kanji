@@ -7153,6 +7153,12 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const [help, setHelp] = React.useState(null);   // { i, text?, asking?, q?, loading?, error?, done? } while its box is open
   const [, setHelpTick] = React.useState(0);
   useBack(!!help, () => setHelp(null));
+  // The page behind its box stays still, as behind the note box.
+  React.useEffect(() => {
+    if (!help) return;
+    scrollLock(true);
+    return () => scrollLock(false);
+  }, [!!help]);
   const helpPara = (i) => ((paras && paras[i]) || '').replace(/^zh>\s?/, '').trim();
   // "?" opens the explanation kept for this paragraph, or, when there is none, the box
   // to ask: with a question of your own, or empty for the grammar of the whole paragraph.
@@ -7247,11 +7253,11 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
               b('Explain', askHelp, canAsk ? {} : { opacity: 0.5, cursor: 'default' }))
           : React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 12, alignItems: 'center', flexShrink: 0 } },
               b('Close', () => setHelp(null)),
-              // Quiet, like "Edit" on a note: another question about the same paragraph.
-              (help.text && !help.loading) ? React.createElement('div', { onClick: () => setHelp({ i: help.i, text: help.text, asking: true, q: '' }),
-                style: { flex: 1, textAlign: 'center', fontSize: 13, color: C.muted, cursor: 'pointer' } }, 'Ask')
-                : React.createElement('div', { style: { flex: 1 } }),
-              help.text && b(help.done === 'Copied' ? 'Copied' : 'Copy', helpCopy),
+              // Another question about the same paragraph.
+              (help.text && !help.loading) && b('Ask', () => setHelp({ i: help.i, text: help.text, asking: true, q: '' })),
+              // What just happened ("Saved", "Saved to a new text", "Copied").
+              React.createElement('div', { style: { flex: 1, minWidth: 0, textAlign: 'center', fontSize: 12, lineHeight: 1.25, color: C.muted } }, help.done || ''),
+              help.text && b('Copy', helpCopy),
               // Once it is in the chapter's text, Save is done (until that text, or that part, is gone).
               help.text && ((help.saved || helpIsSaved(help.i, help.text))
                 ? React.createElement('button', { key: 'Saved', disabled: true,
