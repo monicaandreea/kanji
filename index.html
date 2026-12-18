@@ -4969,11 +4969,11 @@ async function fetchTranslation(text, zh, ctx) {
 // -- The grammar helper (book chapters, "Show helper") ----------------------
 // One paragraph's grammar, explained by Claude through the worker. Plain text comes back:
 // for each point the piece of the original on one line, its explanation on the next.
-async function fetchExplain(text, zh, ctx) {
+async function fetchExplain(text, zh, ctx, ask) {
   try {
     const res = await fetch(`${TATOEBA_PROXY}/explain`, { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, from: zh ? 'ZH' : 'JA', before: (ctx && ctx.before) || '', after: (ctx && ctx.after) || '' }) });
+      body: JSON.stringify({ text, from: zh ? 'ZH' : 'JA', before: (ctx && ctx.before) || '', after: (ctx && ctx.after) || '', ask: ask || '' }) });
     if (res.status === 429) return { error: 'quota' };
     if (!res.ok) return { error: 'failed' };
     const data = await res.json();
@@ -4999,13 +4999,28 @@ function helpOpenFor(bookId) {
   Object.keys(all).forEach(k => { const [b, c, i] = k.split('|'); if (b === String(bookId) && !all[k].saved) out.push({ ch: +c, i: +i, t: all[k].t, ts: all[k].ts }); });
   return out.sort((a, b) => a.ch - b.ch || a.i - b.i);
 }
-// The points of an explanation: [{ label, piece, lines }]. Claude answers with three lines
+// The points of an explanation: [{ label, piece, lines }]. Claude is asked for three lines
 // a point: the name of the pattern, the piece of the original that shows it, and a short
-// explanation. (Two lines = a name and its explanation; one line = more explanation.)
+// explanation. Where it puts its blank lines varies (between points, or between every
+// line), so they are ignored: a short line followed by a line of the original is a
+// pattern's name, and what follows belongs to that point.
 function helpPoints(text) {
-  return String(text || '').split(/\n\s*\n/).map(b => b.split('\n').map(l => l.trim()).filter(Boolean)).filter(l => l.length)
-    .map(l => l.length >= 3 ? (helpIsOriginal(l[1]) ? { label: l[0], piece: l[1], lines: l.slice(2) } : { label: l[0], piece: '', lines: l.slice(1) })
-      : l.length === 2 ? { label: l[0], piece: '', lines: [l[1]] } : { label: '', piece: '', lines: l });
+  const ls = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+  const out = [];
+  let cur = null;
+  for (let j = 0; j < ls.length; j++) {
+    const l = ls[j], next = ls[j + 1];
+    // (a name is short and is not a sentence: an explanation ends in a full stop)
+    if (next && helpIsOriginal(next) && [...l].length <= 60 && !/[.!?。！？]["”’)]?$/.test(l)) {
+      cur = { label: l, piece: next, lines: [] }; out.push(cur); j++;
+    } else if (helpIsOriginal(l) && (!cur || cur.lines.length)) {
+      cur = { label: '', piece: l, lines: [] }; out.push(cur);          // a piece with no name above it
+    } else {
+      if (!cur) { cur = { label: '', piece: '', lines: [] }; out.push(cur); }
+      cur.lines.push(l);
+    }
+  }
+  return out;
 }
 function helpIsOriginal(line) {
   const cs = [...String(line || '').replace(/\s/g, '')];
@@ -5018,25 +5033,92 @@ function helpIsOriginal(line) {
 // grammar), the piece that shows it, then the explanation; every run of Chinese is marked
 // as Chinese (zh> for a whole line, zh{...} inside English). With a paragraph, that goes
 // first as a second-level heading (the form saved into a text).
-function helpFormat(para, text, zh) {
-  const zhRuns = (l) => zh ? l.replace(/…*[\u3400-\u9fff](?:[\u3400-\u9fff，、；：·—…“”‘’《》]*[\u3400-\u9fff])?…*/g, m => `zh{${m}}`) : l;
-  const allZh = (l) => zh && /^[\u3400-\u9fff，、；：·—…“”‘’《》。！？\s]+$/.test(l);
-  const out = [];
-  if (para != null) out.push('## ' + (zh ? 'zh> ' : '') + String(para || '').replace(/^zh>\s?/, '').replace(/\s*\n\s*/g, ' ').trim());
-  helpPoints(text).forEach(pt => {
-    if (out.length) out.push('');
-    if (pt.label) out.push('### ' + (allZh(pt.label) ? 'zh> ' + pt.label : zhRuns(pt.label)));
-    if (pt.piece) out.push((zh ? 'zh> ' : '') + pt.piece);
-    pt.lines.forEach(l => out.push(allZh(l) ? 'zh> ' + l : zhRuns(l)));
+// What is kept for a paragraph is one text: the grammar points first, then each question
+// you asked with its answer (a line "@@Q question", then the answer).
+function helpSegments(text) {
+  const segs = [];
+  let cur = { q: '', lines: [] };
+  String(text || '').split('\n').forEach(l => {
+    const m = /^@@Q\s+(.*)$/.exec(l.trim());
+    if (m) { if (cur.q || cur.lines.some(x => x.trim())) segs.push(cur); cur = { q: m[1].trim(), lines: [] }; }
+    else cur.lines.push(l);
   });
-  return out.join('\n');
+  if (cur.q || cur.lines.some(x => x.trim())) segs.push(cur);
+  return segs.map(g => ({ q: g.q, t: g.lines.join('\n') }));
 }
-// Put a formatted block into a text under its chapter heading: at the end of that
-// heading's part when the text already has it (never a second heading), otherwise the
-// heading and the block go at the end. oldHead = the heading as it was written at first
-// ("# Book · Chapter"), still recognised.
-function helpInsert(oldText, head, block, oldHead) {
-  const old = String(oldText || ''), lines = old.split('\n');
+// The pieces a paragraph's explanation is saved as, in the markup saved texts use. A
+// grammar point: its name as a third-level heading, the piece that shows it, the
+// explanation. An answer to your own question: the question as the heading, then the
+// answer, its lists as bullets (sub-items as "> " lines) and its section titles in bold.
+function helpChunks(text, zh) {
+  const zhRuns = (l) => zh ? l.replace(/…*[\u3400-\u9fff](?:[\u3400-\u9fff，、；：·—…“”‘’《》]*[\u3400-\u9fff])?[…。！？]*/g, m => `zh{${m}}`) : l;
+  const allZh = (l) => zh && /^[\u3400-\u9fff，、；：·—…“”‘’《》。！？\s]+$/.test(l);
+  const plain = (l) => allZh(l) ? 'zh> ' + l : zhRuns(l);
+  const chunks = [];
+  helpSegments(text).forEach(seg => {
+    if (!seg.q) {
+      helpPoints(seg.t).forEach(pt => {
+        const out = [];
+        if (pt.label) out.push('### ' + plain(pt.label));
+        if (pt.piece) out.push((zh ? 'zh> ' : '') + pt.piece);
+        pt.lines.forEach(l => out.push(plain(l)));
+        chunks.push(out.join('\n'));
+      });
+      return;
+    }
+    const out = ['### ' + plain(seg.q)];
+    const ls = seg.t.split('\n').filter(l => l.trim());
+    ls.forEach((raw, j) => {
+      const m = /^(\s*)[-•*]\s+(.*)$/.exec(raw), l = raw.trim();
+      if (m) { out.push((m[1].length >= 2 ? '> ' : '- ') + zhRuns(m[2].trim())); return; }
+      if (/^\s{2,}\S/.test(raw)) { out.push('> ' + zhRuns(l)); return; }                 // an example line under an item
+      const nextIsItem = ls[j + 1] && /^\s*[-•*]\s+/.test(ls[j + 1]);
+      if (nextIsItem && [...l].length <= 48 && !/[.!?。！？]$/.test(l)) { out.push(''); out.push('**' + zhRuns(l.replace(/:$/, '')) + '**'); return; }   // a section title
+      out.push(plain(l));
+    });
+    chunks.push(out.join('\n'));
+  });
+  return chunks;
+}
+function helpParaHead(para, zh) { return '## ' + (zh ? 'zh> ' : '') + String(para || '').replace(/^zh>\s?/, '').replace(/\s*\n\s*/g, ' ').trim(); }
+function helpFormat(para, text, zh) {
+  return [...(para != null ? [helpParaHead(para, zh)] : []), ...helpChunks(text, zh)].join('\n\n');
+}
+// A paragraph's part of a text: from its "## " heading to the next heading of that level
+// or above. null when the text does not have it.
+function helpSection(text, paraHead) {
+  const lines = String(text || '').split('\n');
+  const at = lines.findIndex(l => l.trim() === paraHead);
+  if (at < 0) return null;
+  let end = lines.length;
+  for (let j = at + 1; j < lines.length; j++) if (/^#{1,2}\s+/.test(lines[j])) { end = j; break; }
+  return { lines, at, end, body: lines.slice(at, end).join('\n') };
+}
+// The points of an explanation that a text does not hold yet, under that paragraph. A
+// point counts as there when its name or its piece of the original is (its first two
+// lines, with or without the heading mark): so a point saved by an earlier version in
+// another shape, reworded by a later answer, or edited by hand is not added a second time.
+function helpMissing(text, paraHead, chunks) {
+  const sec = helpSection(text, paraHead);
+  if (!sec) return chunks;
+  const norm = (l) => String(l || '').trim().replace(/^#{1,3}\s+/, '').replace(/^\*\*(.*)\*\*$/, '$1').trim();
+  const has = new Set(sec.lines.slice(sec.at + 1, sec.end).map(norm).filter(Boolean));
+  return chunks.filter(c => !c.split('\n').slice(0, 2).some(l => norm(l) && has.has(norm(l))));
+}
+// Put a paragraph's explanation into a text under its chapter heading. The chapter
+// heading is written once (oldHead = how it was written at first, "# Book · Chapter",
+// still recognised); a paragraph that is already there only gets the points it lacks.
+function helpInsert(oldText, head, paraHead, chunks, oldHead) {
+  const old = String(oldText || '');
+  const sec = helpSection(old, paraHead);
+  if (sec) {
+    const add = helpMissing(old, paraHead, chunks);
+    if (!add.length) return old;
+    const before = sec.lines.slice(0, sec.end).join('\n').replace(/\s+$/, ''), after = sec.lines.slice(sec.end).join('\n');
+    return before + '\n\n' + add.join('\n\n') + (after.trim() ? '\n\n' + after : '');
+  }
+  const block = [paraHead, ...chunks].join('\n\n');
+  const lines = old.split('\n');
   const at = lines.findIndex(l => l.trim() === head || (oldHead && l.trim() === oldHead));
   if (at < 0) return (old.trim() ? old.replace(/\s+$/, '') + '\n\n' : '') + head + '\n\n' + block;
   let end = lines.length;
@@ -7068,19 +7150,30 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     noteCountSync(notesRef.current);
   };
   // The grammar helper: "?" beside a paragraph (when "Show helper" is on).
-  const [help, setHelp] = React.useState(null);   // { i, text?, loading?, error?, picking?, done? } while its box is open
+  const [help, setHelp] = React.useState(null);   // { i, text?, asking?, q?, loading?, error?, done? } while its box is open
   const [, setHelpTick] = React.useState(0);
   useBack(!!help, () => setHelp(null));
   const helpPara = (i) => ((paras && paras[i]) || '').replace(/^zh>\s?/, '').trim();
+  // "?" opens the explanation kept for this paragraph, or, when there is none, the box
+  // to ask: with a question of your own, or empty for the grammar of the whole paragraph.
   const openHelp = (i) => {
     const kept = helpGet(book.id, ch, i);
-    if (kept) { setHelp({ i, text: kept.t }); return; }
+    if (kept) setHelp({ i, text: kept.t });
+    else if (helpPara(i)) setHelp({ i, asking: true, q: '' });
+  };
+  // Ask Claude. A second question about the same paragraph adds its answer to the first.
+  const askHelp = () => {
+    if (!help || help.loading) return;
+    const i = help.i, q = (help.q || '').trim(), had = help.text || '';
+    if (had && !q) return;
     const src = helpPara(i);
     if (!src) return;
-    setHelp({ i, loading: true });
-    fetchExplain(src, book.lang === 'zh', { before: i > 0 ? helpPara(i - 1) : '', after: helpPara(i + 1) }).then(r => {
-      if (r.text) { helpPut(book.id, ch, i, { t: r.text, ts: Date.now() }); setHelpTick(n => n + 1); }
-      setHelp(h => (h && h.i === i && h.loading) ? (r.text ? { i, text: r.text } : { i, error: r.error }) : h);
+    setHelp({ i, text: had, loading: true });
+    fetchExplain(src, book.lang === 'zh', { before: i > 0 ? helpPara(i - 1) : '', after: helpPara(i + 1) }, q).then(r => {
+      const got = r.text ? (q ? '@@Q ' + q + '\n' : '') + r.text : '';
+      const text = got ? (had ? had + '\n\n' + got : got) : had;
+      if (r.text) { const kept = helpGet(book.id, ch, i); helpPut(book.id, ch, i, { t: text, ts: (kept && kept.ts) || Date.now(), saved: false }); setHelpTick(n => n + 1); }
+      setHelp(h => (h && h.i === i && h.loading) ? (r.text ? { i, text } : { i, text: had, asking: true, q, error: r.error }) : h);
     });
   };
   // Came here from the book page's list of explanations: open that one.
@@ -7092,26 +7185,41 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   }, [paras, book.id, ch]);
   // In a text the chapter is the heading (and a new text's title); the book is its tag.
   const helpHead = `# ${book.chapters[ch]}`, helpHeadOld = `# ${book.title} · ${book.chapters[ch]}`;
+  const helpText = () => ((_libBridge && _libBridge.list) || []).find(x => (x.title || '') === book.chapters[ch] && (x.topic || '') === book.title);
+  // Saved is a mark on the kept explanation: set when it goes into the chapter's text,
+  // with how many of its points went in (n), so a later question's answer can be added on
+  // its own. The mark only stops counting when the chapter's text, or this paragraph's
+  // part of it, is gone.
+  const helpSavedN = (i, text) => {
+    const kept = helpGet(book.id, ch, i), it = helpText(), zh = book.lang === 'zh';
+    if (!kept || !it || !helpSection(it.text, helpParaHead(helpPara(i), zh))) return 0;
+    const total = helpChunks(text, zh).length;
+    return kept.n != null ? Math.min(kept.n, total) : (kept.saved ? total : 0);
+  };
+  const helpIsSaved = (i, text) => { const total = helpChunks(text, book.lang === 'zh').length; return total > 0 && helpSavedN(i, text) >= total; };
   // Save goes straight into this chapter's own text (title = the chapter, tag = the book):
-  // added to it when it exists, created when it does not.
+  // added to it when it exists, created when it does not. Only the points not saved yet
+  // go in (and never one the text already holds).
   const helpSave = () => {
-    if (!help || !help.text || !_libBridge) return;
-    const block = helpFormat(helpPara(help.i), help.text, book.lang === 'zh');
-    const it = (_libBridge.list || []).find(x => (x.title || '') === book.chapters[ch] && (x.topic || '') === book.title);
-    if (it) _libBridge.setText(it.id, helpInsert(it.text, helpHead, block, helpHeadOld));
-    else _libBridge.add(book.chapters[ch], helpHead + '\n\n' + block, book.title);
-    helpPut(book.id, ch, help.i, { saved: true }); setHelpTick(n => n + 1);
-    setHelp({ ...help, done: it ? 'Saved' : 'Saved to a new text' });
+    if (!help || !help.text || !_libBridge || help.saved || helpIsSaved(help.i, help.text)) return;
+    const zh = book.lang === 'zh', paraHead = helpParaHead(helpPara(help.i), zh), chunks = helpChunks(help.text, zh);
+    const add = chunks.slice(helpSavedN(help.i, help.text));
+    const it = helpText();
+    if (it) _libBridge.setText(it.id, helpInsert(it.text, helpHead, paraHead, add, helpHeadOld));
+    else _libBridge.add(book.chapters[ch], helpInsert('', helpHead, paraHead, add), book.title);
+    helpPut(book.id, ch, help.i, { saved: true, n: chunks.length }); setHelpTick(n => n + 1);
+    setHelp({ ...help, saved: true, done: it ? 'Saved' : 'Saved to a new text' });
   };
   const helpCopy = () => {
     if (!help || !help.text) return;
-    const txt = helpPara(help.i) + '\n\n' + help.text;
+    const txt = helpPara(help.i) + '\n\n' + help.text.replace(/^@@Q\s+/gm, 'Q: ');
     try { navigator.clipboard.writeText(txt).then(() => setHelp(h => h && { ...h, done: 'Copied' })).catch(() => {}); } catch (e) {}
   };
   const helpBox = help && (() => {
     const b = (label, onClick, extra) => React.createElement('button', { key: label, onClick,
       style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.muted, ...(extra || {}) } }, label);
     const lang = book.lang === 'zh' ? 'zh-Hans' : 'ja';
+    const canAsk = !help.loading && (!help.text || !!(help.q || '').trim());
     // The explanation is drawn by the same reader as a saved text, so its words carry
     // readings and open when tapped. (Below the word pop-ups, which open on top of it.)
     return React.createElement('div', { onClick: () => setHelp(null),
@@ -7119,17 +7227,36 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       React.createElement('div', { onClick: e => e.stopPropagation(),
         style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 440, maxHeight: '76vh', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' } },
         React.createElement('div', { lang, style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 63, overflow: 'hidden', marginBottom: 10, flexShrink: 0 } }, helpPara(help.i)),
-        help.loading && React.createElement('div', { style: { fontSize: 13, color: C.muted, padding: '14px 0', textAlign: 'center' } }, 'Asking…'),
-        help.error && React.createElement('div', { style: { fontSize: 13, color: C.wrong, padding: '10px 0' } },
-          help.error === 'quota' ? 'The translation account is out of credit or over its limit.' : 'Could not get an explanation. Try again in a moment.'),
         help.text && React.createElement('div', { className: 'helpbody', style: { borderTop: `1px solid ${C.line}`, paddingTop: 4, overflowY: 'auto', overscrollBehavior: 'contain', minHeight: 0 } },
           React.createElement(ProcessedText, { ...readerProps, paras: toParas(helpFormat(null, help.text, book.lang === 'zh')),
             baseSize: 15, gap: 14, showContents: false, wideRead: false, sideUnder: false, inPopup: true, barZ: 298 })),
-        React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 12, alignItems: 'center', flexShrink: 0 } },
-          b('Close', () => setHelp(null)),
-          React.createElement('div', { style: { flex: 1, textAlign: 'center', fontSize: 12, color: C.muted } }, help.done || ''),
-          help.text && b('Copy', helpCopy),
-          help.text && b('Save', helpSave))));
+        help.loading && React.createElement('div', { style: { fontSize: 13, color: C.muted, padding: '14px 0', textAlign: 'center', flexShrink: 0 } }, 'Asking…'),
+        help.error && React.createElement('div', { style: { fontSize: 13, color: C.wrong, padding: '10px 0', flexShrink: 0 } },
+          help.error === 'quota' ? 'The translation account is out of credit or over its limit.' : 'Could not get an explanation. Try again in a moment.'),
+        // The question box: before the first answer, and again from "Ask" under one.
+        help.asking && React.createElement('textarea', { className: 'helpask', value: help.q || '', autoFocus: true, rows: 2,
+          placeholder: help.text ? 'Ask something else about this paragraph…' : 'Ask about this paragraph, or leave empty for its grammar…',
+          onChange: e => setHelp({ ...help, q: e.target.value, error: null }),
+          onKeyDown: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (canAsk) askHelp(); } },
+          style: { width: '100%', boxSizing: 'border-box', fontSize: 15, lineHeight: 1.5, color: C.ink, background: C.card, flexShrink: 0, marginTop: help.text ? 10 : 0,
+            border: `1px solid ${C.line}`, borderRadius: 8, padding: 10, outline: 'none', resize: 'none', fontFamily: 'inherit', display: 'block' } }),
+        help.asking
+          ? React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 10, alignItems: 'center', flexShrink: 0 } },
+              b('Cancel', () => help.text ? setHelp({ i: help.i, text: help.text }) : setHelp(null)),
+              React.createElement('div', { style: { flex: 1 } }),
+              b('Explain', askHelp, canAsk ? {} : { opacity: 0.5, cursor: 'default' }))
+          : React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 12, alignItems: 'center', flexShrink: 0 } },
+              b('Close', () => setHelp(null)),
+              // Quiet, like "Edit" on a note: another question about the same paragraph.
+              (help.text && !help.loading) ? React.createElement('div', { onClick: () => setHelp({ i: help.i, text: help.text, asking: true, q: '' }),
+                style: { flex: 1, textAlign: 'center', fontSize: 13, color: C.muted, cursor: 'pointer' } }, 'Ask')
+                : React.createElement('div', { style: { flex: 1 } }),
+              help.text && b(help.done === 'Copied' ? 'Copied' : 'Copy', helpCopy),
+              // Once it is in the chapter's text, Save is done (until that text, or that part, is gone).
+              help.text && ((help.saved || helpIsSaved(help.i, help.text))
+                ? React.createElement('button', { key: 'Saved', disabled: true,
+                    style: { background: 'transparent', border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, color: C.muted, opacity: 0.6, cursor: 'default' } }, 'Saved')
+                : b('Save', helpSave)))));
   })();
   const noteBox = noteEdit && (() => {
     const had = !!bookNoteText(notes, noteEdit.i);
@@ -8255,7 +8382,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
                   React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 11, color: C.muted } },
                     React.createElement('span', { style: { minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${h.ch + 1} · ${book.chapters[h.ch]}`),
                     React.createElement('span', { style: { flexShrink: 0 } }, left(h.ts))),
-                  React.createElement('div', { style: { fontSize: 13, color: C.ink, marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, (helpPoints(h.t)[0] || {}).piece || h.t.slice(0, 60))))
+                  React.createElement('div', { style: { fontSize: 13, color: C.ink, marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, (() => { const g = helpSegments(h.t)[0] || { q: '', t: '' }; return g.q || (helpPoints(g.t)[0] || {}).piece || g.t.slice(0, 60); })())))
                 : React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: 20, fontSize: 13 } }, 'Nothing waiting.'))));
         }
         return React.createElement('div', { onClick: close,
