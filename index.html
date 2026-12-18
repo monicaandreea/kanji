@@ -5739,12 +5739,15 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
             ? (() => { const x = blockExtra(i, blk, sideOut ? 'out' : 'under') || {}; return React.createElement(React.Fragment, null,
                 React.createElement('div', { style: { display: 'flex', alignItems: 'flex-start' } },
                   React.createElement('div', { style: { flex: 1, minWidth: 0 } },
-                    blk.lines.map((line, j) => renderLine(line, `${i}-${j}`, (!sideOut && x.side && j === blk.lines.length - 1) ? x.side : null))),
+                    blk.lines.map((line, j) => renderLine(line, `${i}-${j}`, (!sideOut && x.side && j === blk.lines.length - 1) ? x.side : null)),
+                    // Buttons outside the card: what goes under the paragraph (its translation) sits
+                    // right under the text, beside the buttons, not under the taller button column.
+                    (sideOut && x.side) ? x.below : null),
                   // Outside the card: a column that takes no width from the text but still has height,
                   // so a one-line paragraph makes room for its buttons. 16 = the card's padding.
                   (sideOut && x.side) && React.createElement('div', { style: { width: 0, flexShrink: 0, overflow: 'visible' } },
                     React.createElement('div', { style: { marginLeft: 16 + 6, width: 26, lineHeight: 1 } }, x.side))),
-                x.below); })()
+                (sideOut && x.side) ? null : x.below); })()
             : blk.lines.map((line, j) => renderLine(line, `${i}-${j}`))
         )
       )
