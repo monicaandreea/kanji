@@ -2547,6 +2547,9 @@ function WordPopup({ token, onClose, onAdd, existing }) {
       sentences: exs,
       sentence: exs[0] ? exs[0].ja : null,
       sentenceEn: exs[0] ? exs[0].en : null,
+      // Opened from a Chinese word's Japanese side (its Japanese entry, or a hanzi's "Found
+      // in:" list): it came from Chinese (the 中 tag in Words), and the tag opens that word.
+      ...((!override && token.foundFor) ? { via: 'zh', viaOf: token.foundFor } : {}),
     });
     setAdded(true);
   };
@@ -2854,7 +2857,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
     found.map((f, i) => React.createElement('div', { key: f.word, style: { display: 'flex', alignItems: 'baseline', gap: 10, padding: '6px 0', borderTop: i ? `1px solid ${C.line}` : 'none' } },
       React.createElement('span', { style: { flexShrink: 0, minWidth: 62 } },
         React.createElement('span', onTapJa
-          ? { onClick: () => onTapJa({ basic: f.word, surface: f.word, reading: f.reading || '' }), title: 'Open this Japanese word',
+          ? { onClick: () => onTapJa({ basic: f.word, surface: f.word, reading: f.reading || '', foundFor: simp }), title: 'Open this Japanese word',
               style: { fontSize: 16, fontWeight: 600, color: C.ink, cursor: 'pointer', borderBottom: `1px dotted ${C.gold}`, paddingBottom: 1 } }
           : { style: { fontSize: 16, fontWeight: 600, color: C.ink } }, f.word)),
       React.createElement('span', { style: { fontSize: 12, color: C.muted, flexShrink: 0 } }, f.reading),
@@ -2877,7 +2880,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
       jp.chars && tag('Same characters', C.accent),
       React.createElement('div', { style: { display: 'flex', alignItems: 'baseline', gap: 7, flexWrap: 'wrap' } },
         React.createElement('span', onTapJa
-          ? { onClick: () => onTapJa({ basic: jp.whole.word, surface: jp.whole.word, reading: jp.whole.reading || '' }), title: 'Open this Japanese word',
+          ? { onClick: () => onTapJa({ basic: jp.whole.word, surface: jp.whole.word, reading: jp.whole.reading || '', foundFor: simp }), title: 'Open this Japanese word',
               style: { fontSize: 22, fontWeight: 700, color: C.ink, cursor: 'pointer', borderBottom: `1px dotted ${C.gold}`, paddingBottom: 1 } }
           : { style: { fontSize: 22, fontWeight: 700, color: C.ink } }, jp.whole.word),
         jp.whole.reading && React.createElement('span', { style: { fontSize: 13, color: C.muted } }, jp.whole.reading),
@@ -2911,7 +2914,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
       React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
         // The same word in Japanese: tappable like a Japanese word anywhere else (opens its usual screen).
         React.createElement('span', onTapJa
-          ? { onClick: () => onTapJa({ basic: jp.whole.word, surface: jp.whole.word, reading: jp.whole.reading || '' }), title: 'Open this Japanese word',
+          ? { onClick: () => onTapJa({ basic: jp.whole.word, surface: jp.whole.word, reading: jp.whole.reading || '', foundFor: simp }), title: 'Open this Japanese word',
               style: { fontSize: 18, fontWeight: 700, color: C.ink, cursor: 'pointer', borderBottom: `1px dotted ${C.gold}`, paddingBottom: 1 } }
           : { style: { fontSize: 18, fontWeight: 700, color: C.ink } }, jp.whole.word),
         jp.whole.reading && React.createElement('span', { style: { fontSize: 13, color: C.muted } }, jp.whole.reading),
@@ -4996,13 +4999,13 @@ function helpOpenFor(bookId) {
   Object.keys(all).forEach(k => { const [b, c, i] = k.split('|'); if (b === String(bookId) && !all[k].saved) out.push({ ch: +c, i: +i, t: all[k].t, ts: all[k].ts }); });
   return out.sort((a, b) => a.ch - b.ch || a.i - b.i);
 }
-// The points of an explanation: [{ piece, lines }] (piece = the quoted original, when the
-// block has one).
+// The points of an explanation: [{ label, piece, lines }]. Claude answers with three lines
+// a point: the name of the pattern, the piece of the original that shows it, and a short
+// explanation. (Two lines = a name and its explanation; one line = more explanation.)
 function helpPoints(text) {
   return String(text || '').split(/\n\s*\n/).map(b => b.split('\n').map(l => l.trim()).filter(Boolean)).filter(l => l.length)
-    // A block's first line is the quoted piece when it is (mostly) the original language;
-    // a block that is one line, or starts in English, is more explanation.
-    .map(l => (l.length >= 2 && helpIsOriginal(l[0])) ? { piece: l[0], lines: l.slice(1) } : { piece: '', lines: l });
+    .map(l => l.length >= 3 ? (helpIsOriginal(l[1]) ? { label: l[0], piece: l[1], lines: l.slice(2) } : { label: l[0], piece: '', lines: l.slice(1) })
+      : l.length === 2 ? { label: l[0], piece: '', lines: [l[1]] } : { label: '', piece: '', lines: l });
 }
 function helpIsOriginal(line) {
   const cs = [...String(line || '').replace(/\s/g, '')];
@@ -5011,16 +5014,20 @@ function helpIsOriginal(line) {
   return n / cs.length >= 0.6;
 }
 // The same explanation in the markup saved texts use, done here and not left to Claude:
-// the paragraph as a second-level heading, each quoted piece as a third-level one (so both
-// show in the text's Contents), and every run of Chinese marked as Chinese (zh> for a
-// whole line, zh{...} inside English).
+// each grammar point's name as a third-level heading (so a text's Contents lists the
+// grammar), the piece that shows it, then the explanation; every run of Chinese is marked
+// as Chinese (zh> for a whole line, zh{...} inside English). With a paragraph, that goes
+// first as a second-level heading (the form saved into a text).
 function helpFormat(para, text, zh) {
-  const zhRuns = (l) => zh ? l.replace(/[\u3400-\u9fff](?:[\u3400-\u9fff，、；：·—…“”‘’《》]*[\u3400-\u9fff])?…*/g, m => `zh{${m}}`) : l;
-  const out = ['## ' + (zh ? 'zh> ' : '') + String(para || '').replace(/^zh>\s?/, '').replace(/\s*\n\s*/g, ' ').trim()];
+  const zhRuns = (l) => zh ? l.replace(/…*[\u3400-\u9fff](?:[\u3400-\u9fff，、；：·—…“”‘’《》]*[\u3400-\u9fff])?…*/g, m => `zh{${m}}`) : l;
+  const allZh = (l) => zh && /^[\u3400-\u9fff，、；：·—…“”‘’《》。！？\s]+$/.test(l);
+  const out = [];
+  if (para != null) out.push('## ' + (zh ? 'zh> ' : '') + String(para || '').replace(/^zh>\s?/, '').replace(/\s*\n\s*/g, ' ').trim());
   helpPoints(text).forEach(pt => {
-    out.push('');
-    if (pt.piece) out.push('### ' + (zh ? 'zh> ' : '') + pt.piece);
-    pt.lines.forEach(l => out.push(zhRuns(l)));
+    if (out.length) out.push('');
+    if (pt.label) out.push('### ' + (allZh(pt.label) ? 'zh> ' + pt.label : zhRuns(pt.label)));
+    if (pt.piece) out.push((zh ? 'zh> ' : '') + pt.piece);
+    pt.lines.forEach(l => out.push(allZh(l) ? 'zh> ' + l : zhRuns(l)));
   });
   return out.join('\n');
 }
@@ -5269,7 +5276,7 @@ function useScrollMemory(key) {
 }
 
 let _furiFloat = null;   // the show-readings button pulled out of its bar: where it is (until the app is closed)
-function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin, gap, blockExtra, sentenceFor, barZ, sideUnder, wideRead }) {
+function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, showContents, hideFurigana, hidePinyin, gap, blockExtra, sentenceFor, barZ, sideUnder, wideRead, inPopup }) {
   const BASE = baseSize || 18;  // base font size; headings scale from it
   const [zhEntry, setZhEntry] = React.useState(() => { const e = _reopen.readZh; _reopen.readZh = null; return e; }); // tapped Chinese word
   useBack(!!zhEntry, () => setZhEntry(null));
@@ -5312,7 +5319,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   };
 
   // Readings = Japanese furigana (everywhere) + Chinese pinyin (saved texts only).
-  const pinyinOn = !!showContents;                      // render pinyin ruby only in saved texts
+  const pinyinOn = !!showContents || !!inPopup;         // render pinyin ruby only in saved texts (and the helper's pop-up)
   // Which languages this text actually holds: Chinese = "zh>" lines and zh{...} spans;
   // Japanese = kanji anywhere else (only kanji carry furigana). A reading that the
   // text cannot have needs no "Hold to show" bar.
@@ -5342,7 +5349,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   // readings - matching the bar's press-and-hold behaviour.
   // (Only the docked bar takes up the bottom of the screen.)
   React.useEffect(() => {
-    if (!hideReadings || furiFloat) return;
+    if (!hideReadings || furiFloat || inPopup) return;   // (a reader inside a pop-up leaves the page's own mark alone)
     document.body.classList.add('furibar-on');
     return () => document.body.classList.remove('furibar-on');
   }, [hideReadings, !!furiFloat]);
@@ -5593,12 +5600,12 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     if (isZh) {
       inner = renderInline(line, (txt, k, bold) =>
         React.createElement(bold ? 'strong' : 'span', { key: k },
-          React.createElement(TappableChinese, { sentence: txt, onTapZh: tapZh, pinyin: !!showContents })
+          React.createElement(TappableChinese, { sentence: txt, onTapZh: tapZh, pinyin: pinyinOn })
         ), key);
     } else {
       inner = renderInline(line, (txt, k, bold, zh) =>
         React.createElement(bold ? 'strong' : 'span', { key: k },
-          zh ? React.createElement(TappableChinese, { sentence: txt, onTapZh: tapZh, pinyin: !!showContents })
+          zh ? React.createElement(TappableChinese, { sentence: txt, onTapZh: tapZh, pinyin: pinyinOn })
              : React.createElement(TappableSentence, { sentence: txt, onTapWord: tapJa })
         ), key);
     }
@@ -5639,7 +5646,8 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     React.createElement('div', {
       className: readingCls || undefined, ref: cardRef, onClickCapture: markWord,
       style: { background: C.card, border: `1px solid ${C.line}`,
-        borderRadius: 10, padding: '18px 16px', display: 'flex', flexDirection: 'column', ...((blockExtra && sideOut && sideGap) ? { marginRight: sideGap } : {}) } },
+        borderRadius: 10, padding: '18px 16px', display: 'flex', flexDirection: 'column', ...((blockExtra && sideOut && sideGap) ? { marginRight: sideGap } : {}),
+        ...(inPopup ? { background: 'transparent', border: 'none', padding: '6px 0 0' } : {}) } },
       blocks.map((blk, i) =>
         React.createElement('div', { key: i, 'data-blk': i, style: {
           fontSize: BASE, lineHeight: 2.4, color: C.ink,
@@ -7084,13 +7092,16 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   }, [paras, book.id, ch]);
   // In a text the chapter is the heading (and a new text's title); the book is its tag.
   const helpHead = `# ${book.chapters[ch]}`, helpHeadOld = `# ${book.title} · ${book.chapters[ch]}`;
-  const helpSave = (target) => {
+  // Save goes straight into this chapter's own text (title = the chapter, tag = the book):
+  // added to it when it exists, created when it does not.
+  const helpSave = () => {
     if (!help || !help.text || !_libBridge) return;
     const block = helpFormat(helpPara(help.i), help.text, book.lang === 'zh');
-    if (target === 'new') _libBridge.add(book.chapters[ch], helpHead + '\n\n' + block, book.title);
-    else { const it = (_libBridge.list || []).find(x => x.id === target); if (!it) return; _libBridge.setText(it.id, helpInsert(it.text, helpHead, block, helpHeadOld)); }
+    const it = (_libBridge.list || []).find(x => (x.title || '') === book.chapters[ch] && (x.topic || '') === book.title);
+    if (it) _libBridge.setText(it.id, helpInsert(it.text, helpHead, block, helpHeadOld));
+    else _libBridge.add(book.chapters[ch], helpHead + '\n\n' + block, book.title);
     helpPut(book.id, ch, help.i, { saved: true }); setHelpTick(n => n + 1);
-    setHelp({ ...help, picking: false, done: target === 'new' ? 'Saved as a new text' : 'Saved' });
+    setHelp({ ...help, done: it ? 'Saved' : 'Saved to a new text' });
   };
   const helpCopy = () => {
     if (!help || !help.text) return;
@@ -7101,33 +7112,24 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const b = (label, onClick, extra) => React.createElement('button', { key: label, onClick,
       style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.muted, ...(extra || {}) } }, label);
     const lang = book.lang === 'zh' ? 'zh-Hans' : 'ja';
-    const texts = help.picking ? [...((_libBridge && _libBridge.list) || [])].sort((x, y) => ((_libBridge.opened[y.id] || y.ts || 0) - (_libBridge.opened[x.id] || x.ts || 0))) : [];
-    const rowS = { padding: '9px 2px', borderTop: `1px solid ${C.line}`, fontSize: 14, color: C.ink, cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
+    // The explanation is drawn by the same reader as a saved text, so its words carry
+    // readings and open when tapped. (Below the word pop-ups, which open on top of it.)
     return React.createElement('div', { onClick: () => setHelp(null),
-      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 330, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain' } },
+      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 295, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain' } },
       React.createElement('div', { onClick: e => e.stopPropagation(),
-        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 420, maxHeight: '72vh', overflowY: 'auto', overscrollBehavior: 'contain', boxSizing: 'border-box' } },
-        React.createElement('div', { lang, style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 63, overflow: 'hidden', marginBottom: 10 } }, helpPara(help.i)),
-        help.picking
-          // Where to save it: a saved text (the last opened first), or a new one.
-          ? React.createElement('div', null,
-              React.createElement('div', { style: { fontSize: 12, color: C.muted, marginBottom: 4 } }, 'Add to'),
-              React.createElement('div', { onClick: () => helpSave('new'), style: { ...rowS, borderTop: 'none', color: C.accent, fontWeight: 600 } }, '+ New'),
-              texts.map(it => React.createElement('div', { key: it.id, onClick: () => helpSave(it.id), style: rowS }, it.title || 'Untitled')),
-              React.createElement('div', { style: { display: 'flex', marginTop: 10 } }, b('Cancel', () => setHelp({ ...help, picking: false }))))
-          : React.createElement('div', null,
-              help.loading && React.createElement('div', { style: { fontSize: 13, color: C.muted, padding: '14px 0', textAlign: 'center' } }, 'Asking…'),
-              help.error && React.createElement('div', { style: { fontSize: 13, color: C.wrong, padding: '10px 0' } },
-                help.error === 'quota' ? 'The translation account is out of credit or over its limit.' : 'Could not get an explanation. Try again in a moment.'),
-              help.text && React.createElement('div', { style: { borderTop: `1px solid ${C.line}`, paddingTop: 10 } },
-                helpPoints(help.text).map((pt, k) => React.createElement('div', { key: k, style: { marginTop: k ? 10 : 0 } },
-                  pt.piece && React.createElement('div', { lang, style: { fontSize: 15, lineHeight: 1.5, color: C.ink, overflowWrap: 'anywhere' } }, pt.piece),
-                  pt.lines.map((l, j) => React.createElement('div', { key: j, style: { fontSize: 13.5, lineHeight: 1.5, color: pt.piece ? C.muted : C.ink, overflowWrap: 'anywhere' } }, l))))),
-              React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 12, alignItems: 'center' } },
-                b('Close', () => setHelp(null)),
-                React.createElement('div', { style: { flex: 1, textAlign: 'center', fontSize: 12, color: C.muted } }, help.done || ''),
-                help.text && b('Copy', helpCopy),
-                help.text && b('Save', () => setHelp({ ...help, picking: true, done: '' }))))));
+        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 440, maxHeight: '76vh', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' } },
+        React.createElement('div', { lang, style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 63, overflow: 'hidden', marginBottom: 10, flexShrink: 0 } }, helpPara(help.i)),
+        help.loading && React.createElement('div', { style: { fontSize: 13, color: C.muted, padding: '14px 0', textAlign: 'center' } }, 'Asking…'),
+        help.error && React.createElement('div', { style: { fontSize: 13, color: C.wrong, padding: '10px 0' } },
+          help.error === 'quota' ? 'The translation account is out of credit or over its limit.' : 'Could not get an explanation. Try again in a moment.'),
+        help.text && React.createElement('div', { className: 'helpbody', style: { borderTop: `1px solid ${C.line}`, paddingTop: 4, overflowY: 'auto', overscrollBehavior: 'contain', minHeight: 0 } },
+          React.createElement(ProcessedText, { ...readerProps, paras: toParas(helpFormat(null, help.text, book.lang === 'zh')),
+            baseSize: 15, gap: 14, showContents: false, wideRead: false, sideUnder: false, inPopup: true, barZ: 298 })),
+        React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 12, alignItems: 'center', flexShrink: 0 } },
+          b('Close', () => setHelp(null)),
+          React.createElement('div', { style: { flex: 1, textAlign: 'center', fontSize: 12, color: C.muted } }, help.done || ''),
+          help.text && b('Copy', helpCopy),
+          help.text && b('Save', helpSave))));
   })();
   const noteBox = noteEdit && (() => {
     const had = !!bookNoteText(notes, noteEdit.i);
@@ -9324,6 +9326,11 @@ function App() {
     Promise.all([initCedict(), initDictionary()]).then(() => {
       let target = null;
       if (item.lang === 'zh') { const ja = jaEquivalentOf(item.word, (_cedictEntry(item.word) || {}).trad); target = ja && (items || []).find(x => x.word === ja.word); }
+      else if (item.viaOf) {
+        // Added from a Chinese word's Japanese side: that word's sheet if it is saved, its pop-up if not.
+        target = zhWords.find(x => x.word === item.viaOf);
+        if (!target) { const e = _cedictEntry(item.viaOf); if (e) setZhTap(e); return; }
+      }
       else { const e = zhEquivalentOf(item.word); target = e && zhWords.find(x => x.word === e.simp); }
       if (target) setPairSheet(target);
     });
