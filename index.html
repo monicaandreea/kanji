@@ -42,7 +42,7 @@
   /* Keep the scrollbar's strip reserved, so the page does not shift when a pop-up stops it scrolling. */
   html { scrollbar-gutter: stable; }
   /* Wide book view with a panel docked beside the text: the content moves aside for it. */
-  body.docked .app-main { position: relative; left: var(--dock-x, 0px); }
+  body.docked .app-main { margin-left: var(--dock-ml, auto) !important; margin-right: var(--dock-mr, auto) !important; }
   /* Laptop (a mouse): thin scrollbars in the theme's accent colour, on the page colour.
      Phones keep their own. The colours are set with the theme (applyTheme). */
   @media (hover: hover) and (pointer: fine) {
@@ -144,6 +144,9 @@
       } catch(e) {}
     }
     window.addEventListener('error', function(e){
+      // Not a crash: the browser only notes that a size it was watching changed again while
+      // it was reporting sizes (it delivers the rest on the next frame).
+      if (e && typeof e.message === 'string' && e.message.indexOf('ResizeObserver loop') === 0) return;
       var d = '';
       if (e.error && e.error.stack) d = e.error.stack;
       else d = (e.message || 'unknown') + '\n' + (e.filename || '') + ':' + (e.lineno || '');
@@ -2485,47 +2488,63 @@ function useWidePanelRoom(ref, on, noRoom) {
   }, [on, !!noRoom]);
 }
 
-// -- A panel docked at the side (wide book view, with a mouse) ------------------
-// The word panel, or the grammar helper's, can be dragged by the grip at its top to the
-// left or right of the text and stays there, in the layout it has as an ordinary pop-up.
-// One panel at a time; nothing is remembered: a chapter always starts with panels at the bottom.
-const DOCK_W = 340;
-let _dock = null;                 // { who: 'word' | 'help', side: 'left' | 'right' }
+// -- Panels docked at the side (wide book view, with a mouse) -------------------
+// The word panel and the grammar helper's can each be dragged by the grip at their top to
+// the left or right of the text and stay there, in the layout they have as an ordinary
+// pop-up. One on each side, or both on one side (the helper's under the word panel).
+// The text moves aside for them, and gets narrower when moving is not enough. Nothing is
+// remembered: a chapter always starts with its panels along the bottom.
+const DOCK_W = 340, DOCK_RESERVE = DOCK_W + 16 + 20, DOCK_MIN_TEXT = 610;   // (reserve = the panel, its edge margin, a gap)
+let _dock = { word: null, help: null };   // for each panel: 'left' | 'right' | null (not docked)
+const _dockH = { word: 0, help: 0 };      // how tall each docked panel is now (0 = not there)
 let _chapWide = null;             // the open chapter's "where is the text": () => ({ left, width }) | null
 let _chapCardEl = null;           // the open chapter's text card (the element)
 let _chapCloseZh = null;          // closes the open chapter's word panel (Chinese or Japanese)
 let _helpCloseBottom = null;      // closes the helper's panel when it is the one along the bottom
-// How far the text must move aside for a panel on that side (0 when there is room as it
-// is); null when the window is too narrow for one. Only the page's content moves (see
-// "app-main" in the styles): the header and the bars stay where they are.
-let _dockX = 0;                   // how far the content is moved now (px, negative = to the left)
-function dockShift(side) {
-  const card = _chapCardEl && _chapCardEl();
-  if (!card || !_chapWide || !_chapWide()) return null;      // only in the wide book view
-  const r = card.getBoundingClientRect(), vw = document.documentElement.clientWidth;
-  const mr = 36;                                                           // the paragraph buttons beside the card
-  const left0 = r.left - _dockX, right0 = r.right + mr - _dockX;           // where the text sits with no panel
-  const need = DOCK_W + 16 + 20;                                           // the panel, its edge margin, a gap
-  const free = side === 'right' ? vw - right0 : left0;
-  const d = Math.max(0, Math.ceil(need - free));
-  const other = side === 'right' ? left0 - d : vw - (right0 + d);
-  return other >= 8 ? d : null;
+// Where the page's content goes with panels docked as in d: its left and right margins, or
+// null when the window is too narrow for that (the text would get narrower than it should).
+function dockPlan(d) {
+  const card = _chapCardEl && _chapCardEl(), main = card && card.closest('.app-main');
+  if (!main || !_chapWide) return null;                                    // only in the wide book view
+  const L = d.word === 'left' || d.help === 'left', R = d.word === 'right' || d.help === 'right';
+  const vw = document.documentElement.clientWidth;
+  const full = Math.min(parseFloat(getComputedStyle(main).maxWidth) || 900, vw), left0 = (vw - full) / 2;   // as it sits with no panel
+  const limL = L ? DOCK_RESERVE : 0, limR = R ? vw - DOCK_RESERVE - 14 : vw;   // (14: the paragraph buttons reach past the content)
+  const width = Math.min(full, limR - limL);
+  if (width < DOCK_MIN_TEXT) return null;
+  const ml = Math.round(Math.max(limL, Math.min(left0, limR - width)));
+  return { ml, mr: Math.round(vw - (ml + width)), moved: (L || R) && (Math.abs(ml - left0) > 0.5 || width < full) };
 }
 function dockApply() {
-  let d = _dock ? dockShift(_dock.side) : 0;
-  if (_dock && d == null) { _dock = null; d = 0; }                         // no room any more: back to the bottom
-  _dockX = !_dock ? 0 : _dock.side === 'right' ? -d : d;
-  document.body.classList.toggle('docked', !!_dock && !!_dockX);
-  document.body.style.setProperty('--dock-x', _dockX + 'px');
+  let plan = dockPlan(_dock);
+  // No room any more (the window got narrower): back to the bottom, the helper's first.
+  if (!plan && _dock.help) { _dock = { ..._dock, help: null }; plan = dockPlan(_dock); }
+  if (!plan && _dock.word) { _dock = { ..._dock, word: null }; plan = dockPlan(_dock); }
+  const on = !!(plan && plan.moved);
+  // The text may get narrower or wider: stay at the paragraph you were at.
+  const card = _chapCardEl && _chapCardEl();
+  let at = null, top0 = 0;
+  if (card) for (const el of card.querySelectorAll('[data-blk]')) { const r = el.getBoundingClientRect(); if (r.bottom > 90) { at = el; top0 = r.top; break; } }
+  document.body.style.setProperty('--dock-ml', on ? plan.ml + 'px' : 'auto');
+  document.body.style.setProperty('--dock-mr', on ? plan.mr + 'px' : 'auto');
+  document.body.classList.toggle('docked', on);
+  if (at) { const dy = at.getBoundingClientRect().top - top0; if (Math.abs(dy) > 1) window.scrollBy(0, dy); }
 }
-function dockSet(d) {
-  if (!d && !_dock) return;
-  _dock = d; dockApply();
+const dockCan = (who, side) => !!dockPlan({ ..._dock, [who]: side });
+function dockTell() {
   // What is drawn where the text is (the bars, the bottom panel) measures again.
   window.dispatchEvent(new Event('kanji-dock'));
   setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
 }
-window.addEventListener('resize', () => { if (_dock) { const was = _dock; dockApply(); if (!_dock && was) window.dispatchEvent(new Event('kanji-dock')); } });
+function dockSet(who, side) {
+  if ((_dock[who] || null) === (side || null)) return;
+  _dock = { ..._dock, [who]: side || null }; dockApply(); dockTell();
+}
+function dockReset() {
+  if (!_dock.word && !_dock.help) return;
+  _dock = { word: null, help: null }; dockApply(); dockTell();
+}
+window.addEventListener('resize', () => { if (_dock.word || _dock.help) { const was = _dock; dockApply(); if (_dock !== was) window.dispatchEvent(new Event('kanji-dock')); } });
 function useDockTick() {
   const [, tick] = React.useState(0);
   React.useEffect(() => {
@@ -2534,24 +2553,49 @@ function useDockTick() {
     return () => { window.removeEventListener('kanji-dock', f); window.removeEventListener('resize', f); };
   }, []);
 }
+// A docked panel says how tall it is, so the other can go under it and share the height.
+function useDockHeight(ref, who, on) {
+  React.useLayoutEffect(() => {
+    if (!on || !ref.current) return;
+    const el = ref.current;
+    const set = () => { const h = Math.round(el.getBoundingClientRect().height); if (Math.abs(h - _dockH[who]) < 1) return; _dockH[who] = h; window.dispatchEvent(new Event('kanji-dock')); };
+    set();
+    // (On the next frame, not inside the size report itself: telling the other panel changes sizes again.)
+    let raf = 0;
+    const later = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(set); };
+    const ro = window.ResizeObserver ? new ResizeObserver(later) : null;
+    if (ro) ro.observe(el);
+    return () => { cancelAnimationFrame(raf); if (ro) ro.disconnect(); _dockH[who] = 0; window.dispatchEvent(new Event('kanji-dock')); };
+  }, [on, who]);
+}
+// Both on one side: the word panel on top, the helper's under it. A short one takes what
+// it needs and the other the rest; when both are long, each gets half and scrolls inside.
+function dockStack(who) {
+  const other = who === 'word' ? 'help' : 'word';
+  const H = window.innerHeight - 128, gap = 12, half = Math.floor((H - gap) / 2);
+  const shared = !!_dock[who] && _dock[other] === _dock[who] && _dockH[other] > 0;
+  if (!shared) return { top: 64, maxH: H };
+  return { top: who === 'word' ? 64 : 64 + _dockH.word + gap, maxH: Math.max(half, H - gap - _dockH[other]) };
+}
 // Right beside the text (not out at the window's edge when the window is very wide).
-const dockOuter = (side) => {
+const dockOuter = (who) => {
+  const side = _dock[who], st = dockStack(who);
   const card = _chapCardEl && _chapCardEl(), r = card ? card.getBoundingClientRect() : null, vw = document.documentElement.clientWidth;
   const edge = !r ? 16 : Math.max(16, Math.round(side === 'right' ? vw - (r.right + 36 + 20 + DOCK_W) : r.left - 20 - DOCK_W));
   return { display: 'flex', alignItems: 'flex-start', justifyContent: side === 'right' ? 'flex-end' : 'flex-start',
-    padding: side === 'right' ? `64px ${edge}px 64px 16px` : `64px 16px 64px ${edge}px`, background: 'none', pointerEvents: 'none' };
+    padding: side === 'right' ? `${st.top}px ${edge}px 0 16px` : `${st.top}px 16px 0 ${edge}px`, background: 'none', pointerEvents: 'none' };
 };
-const dockBox = () => ({ width: DOCK_W, maxWidth: DOCK_W, maxHeight: 'calc(100vh - 128px)', boxSizing: 'border-box', pointerEvents: 'auto',
+const dockBox = (who) => ({ width: DOCK_W, maxWidth: DOCK_W, maxHeight: dockStack(who).maxH, boxSizing: 'border-box', pointerEvents: 'auto',
   border: `1px solid ${C.line}`, boxShadow: '0 4px 18px rgba(0,0,0,0.14)' });
 // The grip at the top of a panel. Dragging it shows where it can be dropped: a side of
 // the text (when the window has room there), or back along the bottom.
 function DockHandle({ who }) {
   const [drag, setDrag] = React.useState(null);   // { x, y } while dragging
-  const mine = !!(_dock && _dock.who === who);
+  const mine = !!_dock[who];
   const zoneAt = (x, y) => {
     const vw = window.innerWidth, vh = window.innerHeight;
-    if (x < vw * 0.22) return dockShift('left') != null ? 'left' : null;
-    if (x > vw * 0.78) return dockShift('right') != null ? 'right' : null;
+    if (x < vw * 0.22) return dockCan(who, 'left') ? 'left' : null;
+    if (x > vw * 0.78) return dockCan(who, 'right') ? 'right' : null;
     return (mine && y > vh * 0.62) ? 'bottom' : null;
   };
   const down = (e) => { if (e.pointerType === 'touch') return; e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} setDrag({ x: e.clientX, y: e.clientY }); };
@@ -2560,15 +2604,15 @@ function DockHandle({ who }) {
     if (!drag) return;
     const z = zoneAt(e.clientX, e.clientY);
     setDrag(null);
-    if (z === 'left' || z === 'right') dockSet({ who, side: z });
+    if (z === 'left' || z === 'right') dockSet(who, z);
     else if (z === 'bottom') {
       // Back along the bottom: one panel there at a time, so it takes the place of the other.
-      if (who === 'help') { if (_chapCloseZh) _chapCloseZh(); } else if (_helpCloseBottom) _helpCloseBottom();
-      dockSet(null);
+      if (who === 'help') { if (!_dock.word && _chapCloseZh) _chapCloseZh(); } else if (_helpCloseBottom) _helpCloseBottom();
+      dockSet(who, null);
     }
   };
   // No grip where a panel cannot be docked at all (a window too narrow for one beside the text).
-  if (!mine && !drag && dockShift('left') == null && dockShift('right') == null) return null;
+  if (!mine && !drag && !dockCan(who, 'left') && !dockCan(who, 'right')) return null;
   const over = drag ? zoneAt(drag.x, drag.y) : null;
   const zone = (key, label, style) => React.createElement('div', { key, style: { position: 'fixed', zIndex: 400, pointerEvents: 'none', borderRadius: 12, boxSizing: 'border-box',
     border: `2px dashed ${C.accent}`, background: over === key ? C.accent : 'transparent', opacity: over === key ? 0.28 : 0.7,
@@ -2577,8 +2621,8 @@ function DockHandle({ who }) {
     className: 'dock-grip', style: { display: 'flex', justifyContent: 'center', padding: '2px 0 8px', margin: '-8px 0 0', cursor: drag ? 'grabbing' : 'grab', touchAction: 'none', flexShrink: 0 } },
     React.createElement('div', { style: { width: 40, height: 4, borderRadius: 2, background: drag ? C.accent : C.line } }),
     drag && [
-      dockShift('left') != null && zone('left', 'Left of the text', { left: 12, top: 64, bottom: 64, width: DOCK_W }),
-      dockShift('right') != null && zone('right', 'Right of the text', { right: 12, top: 64, bottom: 64, width: DOCK_W }),
+      dockCan(who, 'left') && zone('left', 'Left of the text', { left: 12, top: 64, bottom: 64, width: DOCK_W }),
+      dockCan(who, 'right') && zone('right', 'Right of the text', { right: 12, top: 64, bottom: 64, width: DOCK_W }),
       mine && zone('bottom', 'Back to the bottom', { left: '30%', right: '30%', bottom: 12, height: 70 })
     ]);
 }
@@ -2591,8 +2635,9 @@ function WordPopup({ token, onClose, onAdd, existing }) {
   const panelRef = React.useRef(null);
   useDockTick();
   // In the wide book view this is a panel: along the bottom, or docked at a side of the text.
-  const docked = (isWide && _dock && _dock.who === 'word') ? _dock.side : null;
+  const docked = isWide ? _dock.word : null;
   useWidePanelRoom(panelRef, isWide, !!docked);
+  useDockHeight(panelRef, 'word', !!docked);
   const [info, setInfo] = React.useState(undefined);
   const [added, setAdded] = React.useState(false);
   const [cedictReady, setCedictReady] = React.useState(!!cedictData);
@@ -2759,11 +2804,11 @@ function WordPopup({ token, onClose, onAdd, existing }) {
   return React.createElement('div', {
     onClick: (wide || docked) ? undefined : onClose, className: wide ? 'wp-wide' : docked ? 'wp-dock' : undefined,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 320,
-      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : docked ? dockOuter(docked) : {}) }},
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : docked ? dockOuter('word') : {}) }},
     React.createElement('div', { ref: panelRef,
       onClick: e => e.stopPropagation(),
       style: { background: C.paper, borderRadius: 14, padding: 22, width: '100%', maxWidth: 360,
-        maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : docked ? dockBox() : {}) }},
+        maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : docked ? dockBox('word') : {}) }},
       (wide || docked) && React.createElement(DockHandle, { who: 'word' }),
       kanjiView
         ? React.createElement(React.Fragment, null,
@@ -3066,9 +3111,10 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
   useDockTick();
   // In the wide book view this is a panel: along the bottom, or docked at a side of the text
   // (then in its ordinary layout, so "wide" below is only the bottom form).
-  const docked = (isWide && _dock && _dock.who === 'word') ? _dock.side : null;
+  const docked = isWide ? _dock.word : null;
   const wide = docked ? null : wideIn;
   useWidePanelRoom(panelRef, isOpen && isWide, !!docked);
+  useDockHeight(panelRef, 'word', isOpen && !!docked);
   // A character opened from this popup (its own card, shown in place of the word).
   const [charView, setCharView] = React.useState(null);
   React.useEffect(() => { setAdded(false); setCharView(null); }, [entry && entry.simp]);
@@ -3117,10 +3163,10 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
   return React.createElement('div', {
     onClick: (wide || docked) ? undefined : onClose, className: wide ? 'wp-wide' : docked ? 'wp-dock' : undefined,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340,
-      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : docked ? dockOuter(docked) : {}) } },
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : docked ? dockOuter('word') : {}) } },
     React.createElement('div', { ref: panelRef,
       onClick: e => e.stopPropagation(),
-      style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : docked ? dockBox() : {}) } },
+      style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : docked ? dockBox('word') : {}) } },
       (wide || docked) && React.createElement(DockHandle, { who: 'word' }),
       charView ? React.createElement(React.Fragment, null,
         React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
@@ -5618,11 +5664,11 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     _chapWide = wb; _chapCardEl = el; _chapCloseZh = cz;
     return () => {
       if (_chapWide === wb) { _chapWide = null; _chapCardEl = null; _chapCloseZh = null; }
-      dockSet(null);                                        // leaving the chapter: nothing stays docked
+      dockReset();                                          // leaving the chapter: nothing stays docked
     };
   }, [!!blockExtra, !!wideRead, !!sideUnder]);
   // A word panel opening along the bottom takes that place from the helper's panel.
-  const bottomTaken = () => { if (!(_dock && _dock.who === 'word') && _helpCloseBottom) _helpCloseBottom(); };
+  const bottomTaken = () => { if (!_dock.word && _helpCloseBottom) _helpCloseBottom(); };
   React.useEffect(() => {
     if (!blockExtra) return;
     const onKey = (e) => {
@@ -7291,11 +7337,12 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   // is the ordinary pop-up.
   useDockTick();
   const helpWide = (!notesOnly && !embedded && _chapWide) ? _chapWide() : null;
-  const helpSide = (help && helpWide && _dock && _dock.who === 'help') ? _dock.side : null;
+  const helpSide = (help && helpWide) ? _dock.help : null;
   const helpMode = !help ? null : helpSide ? 'dock' : helpWide ? 'bottom' : 'modal';
   const helpModeRef = React.useRef(null); helpModeRef.current = helpMode;
   const helpRef = React.useRef(null);
   useWidePanelRoom(helpRef, helpMode === 'bottom');
+  useDockHeight(helpRef, 'help', helpMode === 'dock');
   // A word panel opening along the bottom takes that place.
   React.useEffect(() => {
     if (notesOnly || embedded) return;
@@ -7312,8 +7359,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   // Opening along the bottom takes that place from a word panel there (a docked one stays).
   const helpTakeBottom = () => {
     const w = (!notesOnly && !embedded && _chapWide) ? _chapWide() : null;   // (measured now, not at the last draw)
-    if (!w || (_dock && _dock.who === 'help')) return;
-    if (_dock && _dock.who === 'word') return;
+    if (!w || _dock.help || _dock.word) return;
     if (_chapCloseZh) _chapCloseZh();
   };
   const helpPara = (i) => ((paras && paras[i]) || '').replace(/^zh>\s?/, '').trim();
@@ -7434,10 +7480,10 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     // same box with the page left usable (then it closes only with Close).
     return React.createElement('div', { onClick: side ? undefined : () => setHelp(null), className: side ? 'wp-dock' : undefined,
       style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 295, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain',
-        ...(side ? dockOuter(helpSide) : {}) } },
+        ...(side ? dockOuter('help') : {}) } },
       React.createElement('div', { onClick: e => e.stopPropagation(), ref: helpRef,
         style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 440, maxHeight: '76vh', boxSizing: 'border-box', display: 'flex', flexDirection: 'column',
-          ...(side ? dockBox() : {}) } },
+          ...(side ? dockBox('help') : {}) } },
         side && React.createElement(DockHandle, { who: 'help' }),
         paraEl(false), bodyEl, stateEls,
         help.asking ? askRow
@@ -9383,7 +9429,9 @@ function App() {
   const placeRef = useRef(null);
   placeRef.current = { lang: wordsTabLang, readView, readOpenId,
     books: (_booksNav && (_booksNav.view === 'chapter' || _booksNav.view === 'book')) ? { view: _booksNav.view, bookId: _booksNav.bookId, ch: _booksNav.ch } : null };
-  const splitPlace = () => { try { sessionStorage.setItem(SPLIT_PLACE, JSON.stringify(placeRef.current)); } catch (e) {} };
+  // (The book and chapter are read at that moment: opening a chapter does not redraw this part.)
+  const splitPlace = () => { try { sessionStorage.setItem(SPLIT_PLACE, JSON.stringify({ ...placeRef.current,
+    books: (_booksNav && (_booksNav.view === 'chapter' || _booksNav.view === 'book')) ? { view: _booksNav.view, bookId: _booksNav.bookId, ch: _booksNav.ch } : null })); } catch (e) {} };
   useEffect(() => {
     if (_PANE !== 1) return;
     window.addEventListener('pagehide', splitPlace);
