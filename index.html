@@ -41,6 +41,8 @@
   @media (hover: none) { .furibar { display: flex; } }
   /* Keep the scrollbar's strip reserved, so the page does not shift when a pop-up stops it scrolling. */
   html { scrollbar-gutter: stable; }
+  /* Wide book view with a panel docked beside the text: the content moves aside for it. */
+  body.docked .app-main { position: relative; left: var(--dock-x, 0px); }
   /* Laptop (a mouse): thin scrollbars in the theme's accent colour, on the page colour.
      Phones keep their own. The colours are set with the theme (applyTheme). */
   @media (hover: hover) and (pointer: fine) {
@@ -2434,9 +2436,10 @@ const widePanelOuter = { display: 'flex', alignItems: 'flex-end', justifyContent
 const widePanelBox = (wide) => ({ marginLeft: wide.left, width: wide.width, maxWidth: 'none', borderRadius: '14px 14px 0 0', maxHeight: '70vh', boxSizing: 'border-box',
   pointerEvents: 'auto', border: `1px solid ${C.line}`, borderBottom: 'none', boxShadow: '0 -4px 18px rgba(0,0,0,0.12)' });
 // While the panel is open the page gets that much extra room at the bottom, so the last
-// paragraphs can still be scrolled up above it.
-let _wpRoomOwners = 0;
-function useWidePanelRoom(ref, on) {
+// paragraphs can still be scrolled up above it. (A panel docked at the side needs no
+// room: it only joins in the rest, the marked word and the Enter key.)
+let _wpRoomOwners = 0, _wpOpenOwners = 0;
+function useWidePanelRoom(ref, on, noRoom) {
   React.useLayoutEffect(() => {
     if (!on || !ref.current) return;
     const el = ref.current;
@@ -2449,10 +2452,10 @@ function useWidePanelRoom(ref, on) {
       // The star keeps clear of the panel: see "wp-open" in the styles.
       document.body.style.setProperty('--wp-room', h);
     };
-    _wpRoomOwners++;
-    set();
+    _wpOpenOwners++;
+    if (!noRoom) { _wpRoomOwners++; set(); }
     document.body.classList.add('wp-open');
-    const ro = window.ResizeObserver ? new ResizeObserver(set) : null;
+    const ro = (!noRoom && window.ResizeObserver) ? new ResizeObserver(set) : null;
     if (ro) ro.observe(el);
     // Enter adds the word to your words; Enter again marks it as mastered. (It presses the
     // panel's own two buttons, so it does exactly what they do.)
@@ -2471,11 +2474,113 @@ function useWidePanelRoom(ref, on) {
     return () => {
       window.removeEventListener('keydown', onKey);
       if (ro) ro.disconnect();
-      _wpRoomOwners--;
+      _wpOpenOwners--;
+      if (!noRoom) _wpRoomOwners--;
       // Not straight away: when one panel replaces another the room stays as it is.
-      setTimeout(() => { if (_wpRoomOwners > 0) return; document.body.style.paddingBottom = ''; document.body.style.removeProperty('--wp-room'); document.body.classList.remove('wp-open'); }, 0);
+      setTimeout(() => {
+        if (_wpRoomOwners <= 0) { document.body.style.paddingBottom = ''; document.body.style.removeProperty('--wp-room'); }
+        if (_wpOpenOwners <= 0) document.body.classList.remove('wp-open');
+      }, 0);
     };
-  }, [on]);
+  }, [on, !!noRoom]);
+}
+
+// -- A panel docked at the side (wide book view, with a mouse) ------------------
+// The word panel, or the grammar helper's, can be dragged by the grip at its top to the
+// left or right of the text and stays there, in the layout it has as an ordinary pop-up.
+// One panel at a time; nothing is remembered: a chapter always starts with panels at the bottom.
+const DOCK_W = 340;
+let _dock = null;                 // { who: 'word' | 'help', side: 'left' | 'right' }
+let _chapWide = null;             // the open chapter's "where is the text": () => ({ left, width }) | null
+let _chapCardEl = null;           // the open chapter's text card (the element)
+let _chapCloseZh = null;          // closes the open chapter's word panel (Chinese or Japanese)
+let _helpCloseBottom = null;      // closes the helper's panel when it is the one along the bottom
+// How far the text must move aside for a panel on that side (0 when there is room as it
+// is); null when the window is too narrow for one. Only the page's content moves (see
+// "app-main" in the styles): the header and the bars stay where they are.
+let _dockX = 0;                   // how far the content is moved now (px, negative = to the left)
+function dockShift(side) {
+  const card = _chapCardEl && _chapCardEl();
+  if (!card || !_chapWide || !_chapWide()) return null;      // only in the wide book view
+  const r = card.getBoundingClientRect(), vw = document.documentElement.clientWidth;
+  const mr = 36;                                                           // the paragraph buttons beside the card
+  const left0 = r.left - _dockX, right0 = r.right + mr - _dockX;           // where the text sits with no panel
+  const need = DOCK_W + 16 + 20;                                           // the panel, its edge margin, a gap
+  const free = side === 'right' ? vw - right0 : left0;
+  const d = Math.max(0, Math.ceil(need - free));
+  const other = side === 'right' ? left0 - d : vw - (right0 + d);
+  return other >= 8 ? d : null;
+}
+function dockApply() {
+  let d = _dock ? dockShift(_dock.side) : 0;
+  if (_dock && d == null) { _dock = null; d = 0; }                         // no room any more: back to the bottom
+  _dockX = !_dock ? 0 : _dock.side === 'right' ? -d : d;
+  document.body.classList.toggle('docked', !!_dock && !!_dockX);
+  document.body.style.setProperty('--dock-x', _dockX + 'px');
+}
+function dockSet(d) {
+  if (!d && !_dock) return;
+  _dock = d; dockApply();
+  // What is drawn where the text is (the bars, the bottom panel) measures again.
+  window.dispatchEvent(new Event('kanji-dock'));
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
+}
+window.addEventListener('resize', () => { if (_dock) { const was = _dock; dockApply(); if (!_dock && was) window.dispatchEvent(new Event('kanji-dock')); } });
+function useDockTick() {
+  const [, tick] = React.useState(0);
+  React.useEffect(() => {
+    const f = () => tick(n => n + 1);
+    window.addEventListener('kanji-dock', f); window.addEventListener('resize', f);
+    return () => { window.removeEventListener('kanji-dock', f); window.removeEventListener('resize', f); };
+  }, []);
+}
+// Right beside the text (not out at the window's edge when the window is very wide).
+const dockOuter = (side) => {
+  const card = _chapCardEl && _chapCardEl(), r = card ? card.getBoundingClientRect() : null, vw = document.documentElement.clientWidth;
+  const edge = !r ? 16 : Math.max(16, Math.round(side === 'right' ? vw - (r.right + 36 + 20 + DOCK_W) : r.left - 20 - DOCK_W));
+  return { display: 'flex', alignItems: 'flex-start', justifyContent: side === 'right' ? 'flex-end' : 'flex-start',
+    padding: side === 'right' ? `64px ${edge}px 64px 16px` : `64px 16px 64px ${edge}px`, background: 'none', pointerEvents: 'none' };
+};
+const dockBox = () => ({ width: DOCK_W, maxWidth: DOCK_W, maxHeight: 'calc(100vh - 128px)', boxSizing: 'border-box', pointerEvents: 'auto',
+  border: `1px solid ${C.line}`, boxShadow: '0 4px 18px rgba(0,0,0,0.14)' });
+// The grip at the top of a panel. Dragging it shows where it can be dropped: a side of
+// the text (when the window has room there), or back along the bottom.
+function DockHandle({ who }) {
+  const [drag, setDrag] = React.useState(null);   // { x, y } while dragging
+  const mine = !!(_dock && _dock.who === who);
+  const zoneAt = (x, y) => {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    if (x < vw * 0.22) return dockShift('left') != null ? 'left' : null;
+    if (x > vw * 0.78) return dockShift('right') != null ? 'right' : null;
+    return (mine && y > vh * 0.62) ? 'bottom' : null;
+  };
+  const down = (e) => { if (e.pointerType === 'touch') return; e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} setDrag({ x: e.clientX, y: e.clientY }); };
+  const move = (e) => { if (drag) setDrag({ x: e.clientX, y: e.clientY }); };
+  const up = (e) => {
+    if (!drag) return;
+    const z = zoneAt(e.clientX, e.clientY);
+    setDrag(null);
+    if (z === 'left' || z === 'right') dockSet({ who, side: z });
+    else if (z === 'bottom') {
+      // Back along the bottom: one panel there at a time, so it takes the place of the other.
+      if (who === 'help') { if (_chapCloseZh) _chapCloseZh(); } else if (_helpCloseBottom) _helpCloseBottom();
+      dockSet(null);
+    }
+  };
+  // No grip where a panel cannot be docked at all (a window too narrow for one beside the text).
+  if (!mine && !drag && dockShift('left') == null && dockShift('right') == null) return null;
+  const over = drag ? zoneAt(drag.x, drag.y) : null;
+  const zone = (key, label, style) => React.createElement('div', { key, style: { position: 'fixed', zIndex: 400, pointerEvents: 'none', borderRadius: 12, boxSizing: 'border-box',
+    border: `2px dashed ${C.accent}`, background: over === key ? C.accent : 'transparent', opacity: over === key ? 0.28 : 0.7,
+    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.accent, ...style } }, over === key ? null : label);
+  return React.createElement('div', { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: () => setDrag(null), title: 'Drag to the side of the text',
+    className: 'dock-grip', style: { display: 'flex', justifyContent: 'center', padding: '2px 0 8px', margin: '-8px 0 0', cursor: drag ? 'grabbing' : 'grab', touchAction: 'none', flexShrink: 0 } },
+    React.createElement('div', { style: { width: 40, height: 4, borderRadius: 2, background: drag ? C.accent : C.line } }),
+    drag && [
+      dockShift('left') != null && zone('left', 'Left of the text', { left: 12, top: 64, bottom: 64, width: DOCK_W }),
+      dockShift('right') != null && zone('right', 'Right of the text', { right: 12, top: 64, bottom: 64, width: DOCK_W }),
+      mine && zone('bottom', 'Back to the bottom', { left: '30%', right: '30%', bottom: 12, height: 70 })
+    ]);
 }
 const widePanelHead = () => ({ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 12, marginBottom: 12, borderBottom: `1px solid ${C.line}` });
 const widePanelRight = () => ({ flex: 1, minWidth: 0, borderLeft: `1px solid ${C.line}`, paddingLeft: 20 });
@@ -2484,7 +2589,10 @@ function WordPopup({ token, onClose, onAdd, existing }) {
   const isWide = !!(token && token.wide);
   React.useEffect(() => { if (isWide) return; scrollLock(true); return () => scrollLock(false); }, [isWide]);   // no scrolling behind the popup
   const panelRef = React.useRef(null);
-  useWidePanelRoom(panelRef, isWide);
+  useDockTick();
+  // In the wide book view this is a panel: along the bottom, or docked at a side of the text.
+  const docked = (isWide && _dock && _dock.who === 'word') ? _dock.side : null;
+  useWidePanelRoom(panelRef, isWide, !!docked);
   const [info, setInfo] = React.useState(undefined);
   const [added, setAdded] = React.useState(false);
   const [cedictReady, setCedictReady] = React.useState(!!cedictData);
@@ -2562,7 +2670,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
 
   // The parts of the popup. On a wide screen in a book they are laid out as a panel
   // along the bottom (see widePanelBox); otherwise one under the other as always.
-  const wide = token.wide || null;
+  const wide = (token.wide && !docked) ? ((_chapWide && _chapWide()) || token.wide) : null;   // (docked: the ordinary layout)
   const sensesEl = React.createElement(React.Fragment, null,
       info === undefined && React.createElement('div', { style: { color: C.muted, fontSize: 13, padding: '10px 0' } }, 'Looking up…'),
       info === null && React.createElement('div', { style: { color: C.muted, fontSize: 13, padding: '10px 0' } }, 'No dictionary entry found.'),
@@ -2627,7 +2735,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
           )
         )
       );
-  const addEl = React.createElement('div', { className: wide ? 'wp-add' : undefined, style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
+  const addEl = React.createElement('div', { className: (wide || docked) ? 'wp-add' : undefined, style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
         React.createElement('button', {
           onClick: (alreadyHave || added || loading) ? undefined : doAdd,
           disabled: alreadyHave || added || loading,
@@ -2649,13 +2757,14 @@ function WordPopup({ token, onClose, onAdd, existing }) {
   ];
 
   return React.createElement('div', {
-    onClick: wide ? undefined : onClose, className: wide ? 'wp-wide' : undefined,
+    onClick: (wide || docked) ? undefined : onClose, className: wide ? 'wp-wide' : docked ? 'wp-dock' : undefined,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 320,
-      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : {}) }},
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : docked ? dockOuter(docked) : {}) }},
     React.createElement('div', { ref: panelRef,
       onClick: e => e.stopPropagation(),
       style: { background: C.paper, borderRadius: 14, padding: 22, width: '100%', maxWidth: 360,
-        maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : {}) }},
+        maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : docked ? dockBox() : {}) }},
+      (wide || docked) && React.createElement(DockHandle, { who: 'word' }),
       kanjiView
         ? React.createElement(React.Fragment, null,
             React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
@@ -2948,13 +3057,18 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
 
 // Popup for a Chinese word tapped in a text or the dictionary: reading + meaning,
 // the Japanese side of the same characters, and an Add-to-words button.
-function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wide }) {
+function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wide: wideIn }) {
   const [added, setAdded] = React.useState(false);
   const isOpen = !!entry;
-  const isWide = !!wide;
+  const isWide = !!wideIn;
   React.useEffect(() => { if (!isOpen || isWide) return; scrollLock(true); return () => scrollLock(false); }, [isOpen, isWide]);   // no scrolling behind the popup
   const panelRef = React.useRef(null);
-  useWidePanelRoom(panelRef, isOpen && isWide);
+  useDockTick();
+  // In the wide book view this is a panel: along the bottom, or docked at a side of the text
+  // (then in its ordinary layout, so "wide" below is only the bottom form).
+  const docked = (isWide && _dock && _dock.who === 'word') ? _dock.side : null;
+  const wide = docked ? null : wideIn;
+  useWidePanelRoom(panelRef, isOpen && isWide, !!docked);
   // A character opened from this popup (its own card, shown in place of the word).
   const [charView, setCharView] = React.useState(null);
   React.useEffect(() => { setAdded(false); setCharView(null); }, [entry && entry.simp]);
@@ -2986,7 +3100,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
         // Same button and labels as adding a Japanese word from a text.
         const alreadyHave = _zhSave.has(entry.simp) && !added;
         const label = alreadyHave ? 'Already in your words' : added ? '✓ Added' : '+ Add to my words';
-        return React.createElement('div', { className: wide ? 'wp-add' : undefined, style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
+        return React.createElement('div', { className: (wide || docked) ? 'wp-add' : undefined, style: wide ? { display: 'flex', gap: 8, flexShrink: 0 } : { display: 'flex', gap: 8, marginTop: 14 } },
           React.createElement('button', {
             onClick: (alreadyHave || added) ? undefined : () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs, src: entry.src || null }); setAdded(true); },
             disabled: alreadyHave || added,
@@ -3001,12 +3115,13 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
     showTrad && React.createElement('span', { style: { fontSize: 13, color: C.muted, marginLeft: 10 } }, `trad. ${entry.trad}`));
   const zhCloseEl = React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕');
   return React.createElement('div', {
-    onClick: wide ? undefined : onClose, className: wide ? 'wp-wide' : undefined,
+    onClick: (wide || docked) ? undefined : onClose, className: wide ? 'wp-wide' : docked ? 'wp-dock' : undefined,
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340,
-      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : {}) } },
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : docked ? dockOuter(docked) : {}) } },
     React.createElement('div', { ref: panelRef,
       onClick: e => e.stopPropagation(),
-      style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : {}) } },
+      style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : docked ? dockBox() : {}) } },
+      (wide || docked) && React.createElement(DockHandle, { who: 'word' }),
       charView ? React.createElement(React.Fragment, null,
         React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
           React.createElement('button', { onClick: () => setCharView(null),
@@ -5494,6 +5609,20 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     document.body.style.setProperty('--tw-cur', C.accent);
   };
   const wideBoxRef = React.useRef(null); wideBoxRef.current = wideBox;
+  // The chapter's own reader (not the notes list, not a reader inside a pop-up) is the one
+  // the panels go by: where the text is, and how to close its Chinese word panel.
+  React.useEffect(() => {
+    if (!blockExtra || !wideRead || sideUnder || inPopup) return;
+    const wb = () => wideBoxRef.current(), el = () => cardRef.current;
+    const cz = () => { setZhEntry(null); if (wideJaOpen.current && tapWordRef.current) { wideJaOpen.current = false; tapWordRef.current(null); } };
+    _chapWide = wb; _chapCardEl = el; _chapCloseZh = cz;
+    return () => {
+      if (_chapWide === wb) { _chapWide = null; _chapCardEl = null; _chapCloseZh = null; }
+      dockSet(null);                                        // leaving the chapter: nothing stays docked
+    };
+  }, [!!blockExtra, !!wideRead, !!sideUnder]);
+  // A word panel opening along the bottom takes that place from the helper's panel.
+  const bottomTaken = () => { if (!(_dock && _dock.who === 'word') && _helpCloseBottom) _helpCloseBottom(); };
   React.useEffect(() => {
     if (!blockExtra) return;
     const onKey = (e) => {
@@ -5651,8 +5780,8 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     // In a book, a tapped word carries the paragraph it sits in (and that paragraph's
     // translation), so saving the word can keep it as an example sentence.
     const blkIdx = parseInt(key, 10);
-    const tapZh = sentenceFor ? (e) => { const src = sentenceFor(blkIdx); if (onTapWord && wideBox()) onTapWord(null); setZhEntry(src ? { ...e, src } : e); } : setZhEntry;
-    const tapJa = (sentenceFor && onTapWord) ? (t) => { const src = sentenceFor(blkIdx), wide = wideBox(); if (wide) { setZhEntry(null); wideJaOpen.current = true; } onTapWord((src || wide) ? { ...t, ...(src ? { src } : {}), ...(wide ? { wide } : {}) } : t); } : onTapWord;
+    const tapZh = sentenceFor ? (e) => { const src = sentenceFor(blkIdx); if (wideBox()) { if (onTapWord) onTapWord(null); bottomTaken(); } setZhEntry(src ? { ...e, src } : e); } : setZhEntry;
+    const tapJa = (sentenceFor && onTapWord) ? (t) => { const src = sentenceFor(blkIdx), wide = wideBox(); if (wide) { setZhEntry(null); wideJaOpen.current = true; bottomTaken(); } onTapWord((src || wide) ? { ...t, ...(src ? { src } : {}), ...(wide ? { wide } : {}) } : t); } : onTapWord;
     let line = rawLine;
     // Horizontal rule: a line of three or more dashes.
     if (/^-{3,}$/.test(line.trim())) {
@@ -7156,16 +7285,42 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const [help, setHelp] = React.useState(null);   // { i, text?, asking?, q?, loading?, error?, done? } while its box is open
   const [, setHelpTick] = React.useState(0);
   useBack(!!help, () => setHelp(null));
-  // The page behind its box stays still, as behind the note box.
+  // Where its box goes. In the wide book view it is a panel like the word panel: along the
+  // bottom of the text, or docked at a side when it was dragged there. Everywhere else, and
+  // when the bottom has no room (the word panel is docked and the text got too narrow), it
+  // is the ordinary pop-up.
+  useDockTick();
+  const helpWide = (!notesOnly && !embedded && _chapWide) ? _chapWide() : null;
+  const helpSide = (help && helpWide && _dock && _dock.who === 'help') ? _dock.side : null;
+  const helpMode = !help ? null : helpSide ? 'dock' : helpWide ? 'bottom' : 'modal';
+  const helpModeRef = React.useRef(null); helpModeRef.current = helpMode;
+  const helpRef = React.useRef(null);
+  useWidePanelRoom(helpRef, helpMode === 'bottom');
+  // A word panel opening along the bottom takes that place.
   React.useEffect(() => {
-    if (!help) return;
+    if (notesOnly || embedded) return;
+    const f = () => { if (helpModeRef.current === 'bottom') setHelp(null); };
+    _helpCloseBottom = f;
+    return () => { if (_helpCloseBottom === f) _helpCloseBottom = null; };
+  }, []);
+  // As a pop-up, the page behind it stays still, as behind the note box.
+  React.useEffect(() => {
+    if (helpMode !== 'modal') return;
     scrollLock(true);
     return () => scrollLock(false);
-  }, [!!help]);
+  }, [helpMode]);
+  // Opening along the bottom takes that place from a word panel there (a docked one stays).
+  const helpTakeBottom = () => {
+    const w = (!notesOnly && !embedded && _chapWide) ? _chapWide() : null;   // (measured now, not at the last draw)
+    if (!w || (_dock && _dock.who === 'help')) return;
+    if (_dock && _dock.who === 'word') return;
+    if (_chapCloseZh) _chapCloseZh();
+  };
   const helpPara = (i) => ((paras && paras[i]) || '').replace(/^zh>\s?/, '').trim();
   // "?" opens the explanation kept for this paragraph, or, when there is none, the box
   // to ask: with a question of your own, or empty for the grammar of the whole paragraph.
   const openHelp = (i) => {
+    helpTakeBottom();
     const kept = helpGet(book.id, ch, i);
     if (kept) setHelp({ i, text: kept.t });
     else if (helpPara(i)) setHelp({ i, asking: true, q: '' });
@@ -7231,41 +7386,67 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     const canAsk = !help.loading && (!help.text || !!(help.q || '').trim());
     // The explanation is drawn by the same reader as a saved text, so its words carry
     // readings and open when tapped. (Below the word pop-ups, which open on top of it.)
-    return React.createElement('div', { onClick: () => setHelp(null),
-      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 295, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain' } },
-      React.createElement('div', { onClick: e => e.stopPropagation(),
-        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 440, maxHeight: '76vh', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' } },
-        React.createElement('div', { lang, style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 63, overflow: 'hidden', marginBottom: 10, flexShrink: 0 } }, helpPara(help.i)),
-        help.text && React.createElement('div', { className: 'helpbody', style: { borderTop: `1px solid ${C.line}`, paddingTop: 4, overflowY: 'auto', overscrollBehavior: 'contain', minHeight: 0 } },
-          React.createElement(ProcessedText, { ...readerProps, paras: toParas(helpFormat(null, help.text, book.lang === 'zh')),
-            baseSize: 15, gap: 14, showContents: false, wideRead: false, sideUnder: false, inPopup: true, barZ: 298 })),
-        help.loading && React.createElement('div', { style: { fontSize: 13, color: C.muted, padding: '14px 0', textAlign: 'center', flexShrink: 0 } }, 'Asking…'),
-        help.error && React.createElement('div', { style: { fontSize: 13, color: C.wrong, padding: '10px 0', flexShrink: 0 } },
-          help.error === 'quota' ? 'The translation account is out of credit or over its limit.' : 'Could not get an explanation. Try again in a moment.'),
-        // The question box: before the first answer, and again from "Ask" under one.
-        help.asking && React.createElement('textarea', { className: 'helpask', value: help.q || '', autoFocus: true, rows: 2,
-          placeholder: help.text ? 'Ask something else about this paragraph…' : 'Ask about this paragraph, or leave empty for its grammar…',
-          onChange: e => setHelp({ ...help, q: e.target.value, error: null }),
-          onKeyDown: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (canAsk) askHelp(); } },
-          style: { width: '100%', boxSizing: 'border-box', fontSize: 15, lineHeight: 1.5, color: C.ink, background: C.card, flexShrink: 0, marginTop: help.text ? 10 : 0,
-            border: `1px solid ${C.line}`, borderRadius: 8, padding: 10, outline: 'none', resize: 'none', fontFamily: 'inherit', display: 'block' } }),
-        help.asking
-          ? React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 10, alignItems: 'center', flexShrink: 0 } },
-              b('Cancel', () => help.text ? setHelp({ i: help.i, text: help.text }) : setHelp(null)),
-              React.createElement('div', { style: { flex: 1 } }),
-              b('Explain', askHelp, canAsk ? {} : { opacity: 0.5, cursor: 'default' }))
-          : React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 12, alignItems: 'center', flexShrink: 0 } },
+    const bottom = helpMode === 'bottom', side = helpMode === 'dock';
+    const paraEl = (one) => React.createElement('div', { lang, style: one
+      ? { flex: 1, minWidth: 0, fontSize: 13, color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }
+      : { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 63, overflow: 'hidden', marginBottom: 10, flexShrink: 0 } }, helpPara(help.i));
+    const bodyEl = help.text && React.createElement('div', { className: 'helpbody', style: { borderTop: `1px solid ${C.line}`, paddingTop: 4, overflowY: 'auto', overscrollBehavior: 'contain', minHeight: 0 } },
+      React.createElement(ProcessedText, { ...readerProps, paras: toParas(helpFormat(null, help.text, book.lang === 'zh')),
+        baseSize: 15, gap: 14, showContents: false, wideRead: false, sideUnder: false, inPopup: true, barZ: 298 }));
+    const stateEls = [
+      help.loading && React.createElement('div', { key: 'l', style: { fontSize: 13, color: C.muted, padding: '14px 0', textAlign: 'center', flexShrink: 0 } }, 'Asking…'),
+      help.error && React.createElement('div', { key: 'e', style: { fontSize: 13, color: C.wrong, padding: '10px 0', flexShrink: 0 } },
+        help.error === 'quota' ? 'The translation account is out of credit or over its limit.' : 'Could not get an explanation. Try again in a moment.'),
+      // The question box: before the first answer, and again from "Ask" under one.
+      help.asking && React.createElement('textarea', { key: 'q', className: 'helpask', value: help.q || '', autoFocus: true, rows: 2,
+        placeholder: help.text ? 'Ask something else about this paragraph…' : 'Ask about this paragraph, or leave empty for its grammar…',
+        onChange: e => setHelp({ ...help, q: e.target.value, error: null }),
+        onKeyDown: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (canAsk) askHelp(); } },
+        style: { width: '100%', boxSizing: 'border-box', fontSize: 15, lineHeight: 1.5, color: C.ink, background: C.card, flexShrink: 0, marginTop: help.text ? 10 : 0,
+          border: `1px solid ${C.line}`, borderRadius: 8, padding: 10, outline: 'none', resize: 'none', fontFamily: 'inherit', display: 'block' } })];
+    const askRow = React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 10, alignItems: 'center', flexShrink: 0 } },
+      b('Cancel', () => help.text ? setHelp({ i: help.i, text: help.text }) : setHelp(null)),
+      React.createElement('div', { style: { flex: 1 } }),
+      b('Explain', askHelp, canAsk ? {} : { opacity: 0.5, cursor: 'default' }));
+    const askBtn = (help.text && !help.loading) && b('Ask', () => setHelp({ i: help.i, text: help.text, asking: true, q: '' }));
+    // What just happened ("Saved", "Saved to a new text", "Copied").
+    const doneEl = (extra) => React.createElement('div', { key: 'done', style: { minWidth: 0, textAlign: 'center', fontSize: 12, lineHeight: 1.25, color: C.muted, ...(extra || {}) } }, help.done || '');
+    const copyBtn = help.text && b('Copy', helpCopy);
+    // Once it is in the chapter's text, Save is done (until that text, or that part, is gone).
+    const saveBtn = help.text && ((help.saved || helpIsSaved(help.i, help.text))
+      ? React.createElement('button', { key: 'Saved', disabled: true,
+          style: { background: 'transparent', border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, color: C.muted, opacity: 0.6, cursor: 'default' } }, 'Saved')
+      : b('Save', helpSave));
+    // Along the bottom of the text (wide book view): the page behind stays usable, and it
+    // closes only with its X. Its buttons sit in a strip across the top.
+    if (bottom) return React.createElement('div', { className: 'wp-wide',
+      style: { position: 'fixed', inset: 0, zIndex: 295, ...widePanelOuter } },
+      React.createElement('div', { ref: helpRef, className: 'helppanel',
+        style: { background: C.paper, padding: '14px 20px 16px', ...widePanelBox(helpWide), maxHeight: '52vh', display: 'flex', flexDirection: 'column' } },
+        React.createElement(DockHandle, { who: 'help' }),
+        React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, marginBottom: help.text ? 8 : 10 } },
+          paraEl(true), doneEl({ flexShrink: 0, marginRight: 4 }),
+          !help.asking && askBtn, !help.asking && copyBtn, !help.asking && saveBtn,
+          React.createElement('button', { onClick: () => setHelp(null), title: 'Close', style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted, padding: '0 0 0 6px', lineHeight: 1 } }, '✕')),
+        bodyEl, stateEls,
+        help.asking && askRow));
+    // The ordinary box: a pop-up over the dimmed page, or, docked at a side of the text, the
+    // same box with the page left usable (then it closes only with Close).
+    return React.createElement('div', { onClick: side ? undefined : () => setHelp(null), className: side ? 'wp-dock' : undefined,
+      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 295, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain',
+        ...(side ? dockOuter(helpSide) : {}) } },
+      React.createElement('div', { onClick: e => e.stopPropagation(), ref: helpRef,
+        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 440, maxHeight: '76vh', boxSizing: 'border-box', display: 'flex', flexDirection: 'column',
+          ...(side ? dockBox() : {}) } },
+        side && React.createElement(DockHandle, { who: 'help' }),
+        paraEl(false), bodyEl, stateEls,
+        help.asking ? askRow
+          : React.createElement('div', { style: { display: 'flex', gap: 6, marginTop: 12, alignItems: 'center', flexShrink: 0, flexWrap: side ? 'wrap' : 'nowrap' } },
               b('Close', () => setHelp(null)),
               // Another question about the same paragraph.
-              (help.text && !help.loading) && b('Ask', () => setHelp({ i: help.i, text: help.text, asking: true, q: '' })),
-              // What just happened ("Saved", "Saved to a new text", "Copied").
-              React.createElement('div', { style: { flex: 1, minWidth: 0, textAlign: 'center', fontSize: 12, lineHeight: 1.25, color: C.muted } }, help.done || ''),
-              help.text && b('Copy', helpCopy),
-              // Once it is in the chapter's text, Save is done (until that text, or that part, is gone).
-              help.text && ((help.saved || helpIsSaved(help.i, help.text))
-                ? React.createElement('button', { key: 'Saved', disabled: true,
-                    style: { background: 'transparent', border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, color: C.muted, opacity: 0.6, cursor: 'default' } }, 'Saved')
-                : b('Save', helpSave)))));
+              askBtn,
+              doneEl({ flex: 1 }),
+              copyBtn, saveBtn)));
   })();
   const noteBox = noteEdit && (() => {
     const had = !!bookNoteText(notes, noteEdit.i);
@@ -7404,6 +7585,29 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     tlSaveRef.current = setTimeout(() => bookPush(key, tlRef.current), 1500);
     bookTlTouch(book.id, ch);
   };
+  // Edit mode, under a machine translation: change its text by hand, or ask for it again.
+  const [tlEdit, setTlEdit] = React.useState(null);   // { i, text } while one is being edited in place
+  const tlEditSave = () => {
+    if (!tlEdit) return;
+    const text = (tlEdit.text || '').trim();
+    if (text && text !== tlRef.current[tlEdit.i]) { tlRef.current = { ...tlRef.current, [tlEdit.i]: text }; setTl(tlRef.current); saveTl(); }
+    setTlEdit(null);
+  };
+  // The one there stays until the new one has arrived: a request that fails loses nothing.
+  const reTl = (i, blk) => {
+    if (tlState[i] === 're') return;
+    const src = ((blk && blk.lines) || []).join(' ').replace(/^zh>\s?/, '').trim();
+    if (!src) return;
+    setTlState(prev => ({ ...prev, [i]: 're' }));
+    fetchTranslation(src, book.lang === 'zh', translationContext(paras, i)).then(r => {
+      if (r.text) {
+        tlRef.current = { ...tlRef.current, [i]: r.text };
+        setTl(tlRef.current);
+        setTlState(prev => ({ ...prev, [i]: null }));
+        saveTl();
+      } else setTlState(prev => ({ ...prev, [i]: r.error === 'quota' ? 're-quota' : 're-failed' }));
+    });
+  };
   // Machine translation of one paragraph: shown from the saved copy, or asked for once.
   const toggleTl = (i, blk) => {
     if (tlOpen[i]) { setTlOpen(prev => ({ ...prev, [i]: false })); return; }
@@ -7531,10 +7735,28 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           : (own || []).map((t, k) => React.createElement('div', { key: k, style: { marginTop: k ? 6 : 0 } }, t))),
         showMtl && React.createElement('div', { style: { marginTop: showOwn ? 8 : 0 } },
           showOwn && React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, color: C.gold, marginRight: 6 } }, 'MTL'),
-          tl[i] ? tl[i]
+          (tlEdit && tlEdit.i === i)
+            // Edited in place: the text becomes a box, with Cancel and Save.
+            ? React.createElement('div', { key: 'ed' },
+                React.createElement('textarea', { className: 'tl-edit', value: tlEdit.text, autoFocus: true, rows: Math.max(2, Math.min(12, Math.ceil((tlEdit.text || '').length / 48))),
+                  onChange: e => setTlEdit({ i, text: e.target.value }),
+                  style: { width: '100%', boxSizing: 'border-box', fontSize: 14, lineHeight: 1.6, color: C.ink, background: C.paper, border: `1px solid ${C.accent}`, borderRadius: 6,
+                    padding: '6px 8px', outline: 'none', resize: 'vertical', fontFamily: 'inherit', display: 'block', textAlign: 'left' } }),
+                React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', marginTop: 6 } },
+                  React.createElement('button', { onClick: () => setTlEdit(null), style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '5px 12px', fontSize: 12, cursor: 'pointer', color: C.muted } }, 'Cancel'),
+                  React.createElement('button', { onClick: tlEditSave, style: { background: C.accent, border: `1px solid ${C.accent}`, borderRadius: 6, padding: '5px 12px', fontSize: 12, cursor: 'pointer', color: bestText(C.accent) } }, 'Save')))
+            : tl[i] ? tl[i]
             : tlState[i] === 'quota' ? 'The translation allowance has been used up.'
             : tlState[i] === 'failed' ? 'Could not translate this paragraph. Tap MTL twice to try again.'
-            : 'Translating…'),
+            : 'Translating…',
+          // Edit mode: change it by hand, or have it translated again.
+          (editing && tl[i] && !(tlEdit && tlEdit.i === i)) && React.createElement('div', { key: 'lk', style: { display: 'flex', flexWrap: 'wrap', gap: '2px 12px', marginTop: 3, textAlign: 'left' } },
+            tlState[i] === 're'
+              ? React.createElement('span', { style: { fontSize: 11, color: C.muted } }, 'Translating again…')
+              : [React.createElement('button', { key: 'e', onClick: () => setTlEdit({ i, text: tl[i] }), style: tinyLink }, 'Edit'),
+                 React.createElement('button', { key: 'r', onClick: () => reTl(i, blk), style: tinyLink }, 'Re-translate'),
+                 (tlState[i] === 're-failed' || tlState[i] === 're-quota') && React.createElement('span', { key: 'n', style: { fontSize: 11, color: C.wrong } },
+                   tlState[i] === 're-quota' ? 'The translation allowance has been used up. The old one is kept.' : 'Could not translate it again. The old one is kept.')])),
         // Notes list: the note itself; tapping it offers Edit and Go to paragraph.
         (notesOnly && noteText) && React.createElement('div', { onClick: () => setNoteOpen(noteOpen === i ? -1 : i),
           style: { marginTop: (showOwn || showMtl) ? 8 : 0, background: C.paperDark, color: C.ink, borderRadius: 8, padding: '8px 10px', cursor: 'pointer', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', textAlign: 'left', hyphens: 'manual', WebkitHyphens: 'manual' } },
@@ -7609,7 +7831,8 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const [barBox, setBarBox] = React.useState(null);
   const [footSeen, setFootSeen] = React.useState(false);
   const footBarRef = React.useRef(null);
-  const footOn = bars && !footSeen;
+  // (Edit mode has no Previous / Next row of its own to stand in for it: its bar always shows.)
+  const footOn = bars && (editing || !footSeen);
   React.useEffect(() => {
     if (!footOn) return;
     if (footBarRef.current) document.body.style.setProperty('--chapfoot-h', Math.round(footBarRef.current.getBoundingClientRect().height) + 'px');
@@ -7617,7 +7840,8 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     return () => document.body.classList.remove('chapfoot-on');
   }, [footOn]);
   React.useEffect(() => {
-    if (!paras || notesOnly || editing) { setBars(false); return; }
+    if (!paras || notesOnly) { setBars(false); return; }
+    setBars(false);                                        // (starts hidden again when Edit is switched on or off)
     let lastY = window.scrollY, ready = false;
     const t = setTimeout(() => { ready = true; lastY = window.scrollY; }, 1300);   // not while the page jumps to your place
     const onScroll = () => {
@@ -7744,7 +7968,16 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   }
   const barInner = (children) => React.createElement('div', { className: 'mid3', style: { boxSizing: 'border-box', display: 'grid', gridTemplateColumns: '1fr minmax(0, auto) 1fr', alignItems: 'center', gap: 8,
     marginLeft: barBox ? barBox.left : 0, width: barBox ? barBox.width : '100%' } }, children);
-  const chapBars = (paras && !editing) && [
+  // Edit mode: only the bottom bar, with Done in its middle.
+  const chapBars = (paras && editing) ? [
+    React.createElement('div', { key: 'bottom', className: 'chapbar bottom', 'aria-hidden': !footOn, ref: footBarRef,
+      style: { background: C.paper, borderTop: `1px solid ${C.line}`, padding: '8px 0', transform: footOn ? 'none' : 'translateY(110%)', opacity: footOn ? 1 : 0, pointerEvents: footOn ? 'auto' : 'none' } },
+      barInner([
+        React.createElement('span', { key: 'l' }),
+        React.createElement('button', { key: 'd', onClick: toggleEditing, tabIndex: footOn ? 0 : -1,
+          style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 18px', fontSize: 12, cursor: 'pointer', color: C.muted } }, 'Done'),
+        React.createElement('span', { key: 'r' })]))
+  ] : paras && [
     React.createElement('div', { key: 'top', className: 'chapbar top', 'aria-hidden': !bars,
       style: { background: C.paper, borderBottom: `1px solid ${C.line}`, padding: '12px 0', transform: bars ? 'none' : 'translateY(-110%)', opacity: bars ? 1 : 0, pointerEvents: bars ? 'auto' : 'none' } },
       barInner([
@@ -9852,7 +10085,7 @@ function App() {
       onMarkMastered:()=>{ markMastered(editWordTarget.id); setEditWordTarget(null); advanceDeck(); },
       onTapWord:setWordPopup, library,
       onOpenText:(textId)=>{ setEditWordTarget(null); setReadOpenId(textId); setReadView('item'); setReadTab('texts'); setMode('read'); } }),
-    React.createElement('div', { style:{ maxWidth:(wideRead && mode==='read') ? 900 : 420, margin:'0 auto', padding:20, minHeight:'calc(100vh - 60px)', transition:'max-width .15s' } },
+    React.createElement('div', { className:'app-main', style:{ maxWidth:(wideRead && mode==='read') ? 900 : 420, margin:'0 auto', padding:20, minHeight:'calc(100vh - 60px)', transition:'max-width .15s' } },
       mode==='study' && (deckEmpty
         ? React.createElement('div', { style:{ textAlign:'center', color:C.muted, padding:'40px 20px' } }, 'No active words. Add some in the Words tab.')
         : React.createElement(StudyMode, { items: reviewItem ? [reviewItem] : deck, progress, idx: reviewItem ? 0 : Math.min(deckIdx, deck.length-1), onAdvance:advanceDeck, onAnswer:handleAnswer, onCurrentWord:(id)=>{currentWordRef.current=id;}, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onEditWord:setEditWordTarget, furigana, onToggleFurigana:toggleFurigana, showStrokes, onToggleStrokes:toggleStrokes, showSentence, onToggleSentence:toggleSentence, studyTypes, pickRef:studyPickRef, isReview: !!reviewItem, onAddToStudying:()=>addToStudying(reviewItem.id), onContinueReview:continueReview })),
