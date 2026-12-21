@@ -2614,15 +2614,24 @@ function DockHandle({ who }) {
   // No grip where a panel cannot be docked at all (a window too narrow for one beside the text).
   if (!mine && !drag && !dockCan(who, 'left') && !dockCan(who, 'right')) return null;
   const over = drag ? zoneAt(drag.x, drag.y) : null;
+  // The side areas are drawn in the empty space beside the text (never on top of it); the
+  // text itself only moves once the panel is dropped.
+  const sideZone = (side) => {
+    const card = _chapCardEl && _chapCardEl(), r = card ? card.getBoundingClientRect() : null, vw = document.documentElement.clientWidth;
+    if (!r) return side === 'left' ? { left: 12, width: 28 } : { right: 12, width: 28 };
+    const free = side === 'left' ? r.left - 16 - 12 : vw - 12 - (r.right + 44);
+    const w = Math.max(28, Math.min(DOCK_W, Math.round(free)));
+    return side === 'left' ? { left: 12, width: w } : { right: 12, width: w };
+  };
   const zone = (key, label, style) => React.createElement('div', { key, style: { position: 'fixed', zIndex: 400, pointerEvents: 'none', borderRadius: 12, boxSizing: 'border-box',
     border: `2px dashed ${C.accent}`, background: over === key ? C.accent : 'transparent', opacity: over === key ? 0.28 : 0.7,
-    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.accent, ...style } }, over === key ? null : label);
+    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.accent, textAlign: 'center', overflow: 'hidden', ...style } }, (over === key || (style.width && style.width < 110)) ? null : label);
   return React.createElement('div', { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: () => setDrag(null), title: 'Drag to the side of the text',
     className: 'dock-grip', style: { display: 'flex', justifyContent: 'center', padding: '2px 0 8px', margin: '-8px 0 0', cursor: drag ? 'grabbing' : 'grab', touchAction: 'none', flexShrink: 0 } },
     React.createElement('div', { style: { width: 40, height: 4, borderRadius: 2, background: drag ? C.accent : C.line } }),
     drag && [
-      dockCan(who, 'left') && zone('left', 'Left of the text', { left: 12, top: 64, bottom: 64, width: DOCK_W }),
-      dockCan(who, 'right') && zone('right', 'Right of the text', { right: 12, top: 64, bottom: 64, width: DOCK_W }),
+      dockCan(who, 'left') && zone('left', 'Left of the text', { top: 64, bottom: 64, ...sideZone('left') }),
+      dockCan(who, 'right') && zone('right', 'Right of the text', { top: 64, bottom: 64, ...sideZone('right') }),
       mine && zone('bottom', 'Back to the bottom', { left: '30%', right: '30%', bottom: 12, height: 70 })
     ]);
 }
@@ -7501,7 +7510,8 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12, cursor: 'pointer', color: C.muted, ...(extra || {}) } }, label);
     // At the top of the screen, so a phone keyboard does not cover it.
     return React.createElement('div', { onClick: () => setNoteEdit(null),
-      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 330, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain' } },
+      // (In the wide view a word panel can stay open beside the text: the dark layer covers it too.)
+      style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: (_chapWide && _chapWide()) ? 345 : 330, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain' } },
       React.createElement('div', { onClick: e => e.stopPropagation(),
         style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 380, maxHeight: '50vh', overflowY: 'auto', overscrollBehavior: 'contain' } },
         React.createElement('div', { lang: book.lang === 'zh' ? 'zh-Hans' : 'ja',
