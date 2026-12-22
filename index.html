@@ -4687,8 +4687,13 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
     React.createElement('div', { style: { display: 'inline-flex', borderRadius: 999, overflow: 'hidden', border: `1px solid ${C.line}` } },
       opts.map(([v, label]) => { const on = isCustom && cur === v;
         return React.createElement('button', { key: v, onClick: () => pick(v),
-          style: { padding: opts.length > 4 ? '5px 8px' : '5px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: on ? 600 : 400, whiteSpace: 'nowrap',
-            background: on ? C.accent : 'transparent', color: on ? bestText(C.accent) : C.muted } }, label); })));
+          style: { padding: opts.length > 4 ? '5px 7px' : '5px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: on ? 600 : 400, whiteSpace: 'nowrap',
+            background: on ? C.accent : 'transparent', color: on ? bestText(C.accent) : C.muted,
+            ...((v === 'contrast' || v === 'prism') ? { display: 'inline-flex', alignItems: 'center', gap: 4 } : {}) } }, label,
+          // Contrast and Prism show the second colour they would give your colour (in the current mode).
+          (v === 'contrast' || v === 'prism') && React.createElement('span', { className: 'tone-dot', 'aria-hidden': true,
+            style: { width: 9, height: 9, borderRadius: '50%', flexShrink: 0, background: deriveTheme((isCustom ? customAccent : accentDraft) || '#6b4a8f', customBase || 'dark', v).accent2,
+              boxShadow: on ? `0 0 0 1.5px ${bestText(C.accent)}` : 'none' } })); })));
   const themeSelector = React.createElement('div', { style: { marginBottom: 28 } },
     React.createElement('div', { style: { fontSize: 14, fontWeight: 600, color: C.ink, marginBottom: 10 } }, 'Appearance'),
     React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14 } },
@@ -6241,9 +6246,9 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
         if (curWord.current !== next || !document.body.contains(next)) return;
         const r = next.getBoundingClientRect(), cs = getComputedStyle(document.body);
         const room = (parseInt(document.body.style.getPropertyValue('--wp-room'), 10) || 0) + (document.body.classList.contains('chapfoot-on') ? (parseInt(cs.getPropertyValue('--chapfoot-h'), 10) || 51) : 0);
-        // Going down, the page starts to follow once the word passes the middle of what is
-        // visible above the panel, so the lines and translation under it stay in sight.
-        const top = 80, bottom = window.innerHeight - room - 24, mid = top + (bottom - top) / 2;
+        // Going down, the page starts to follow once the word is a quarter of the way down what
+        // is visible above the panel, so the lines and translation under it stay in sight.
+        const top = 80, bottom = window.innerHeight - room - 24, mid = top + (bottom - top) / 4;
         if (r.bottom > mid) window.scrollBy(0, r.bottom - mid);
         else if (r.top < top) window.scrollBy(0, r.top - top);
       }, 90);
