@@ -3424,13 +3424,30 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
 
 // Popup for a Chinese word tapped in a text or the dictionary: reading + meaning,
 // the Japanese side of the same characters, and an Add-to-words button.
+// Where each word of a cut starts ("2:到现在"), to compare two cuts of the same characters.
+const zhCutKeys = (ws) => { let p = 0; return ws.map(w => { const k = p + ':' + w; p += [...w].length; return k; }); };
+// The other cuts of a run, sorted for choosing: first the regroupings (some word in them
+// takes characters from two of the present words: 意识 + 到现在 against 意识到 + 现在), then the
+// ones that only break the present words into smaller pieces (堵住 -> 堵 + 住).
+// For each, "cross" lists the spans [from, to) of the words that do the regrouping.
+function zhSplitAlts(cur) {
+  const edges = []; let p = 0;
+  cur.forEach(w => { p += [...w].length; edges.push(p); });
+  return (() => {
+    const alts = zhSplitOptions(cur.join('')).filter(o => o.length !== cur.length || o.some((w, i) => w !== cur[i])).map(ws => {
+      const cross = []; let at = 0;
+      ws.forEach(w => { const to = at + [...w].length; if (edges.some(e => e > at && e < to)) cross.push([at, to]); at = to; });
+      return { ws, keys: zhCutKeys(ws), cross };
+    });
+    return [...alts.filter(a => a.cross.length), ...alts.filter(a => !a.cross.length)];
+  })();
+}
 // "Wrong split?": the word with the one before and the one after it, and every way those
 // characters can be cut into dictionary words. The one you pick is used everywhere.
 function ZhSplitPicker({ near, onClose, onSaved }) {
   const current = (near || []).filter(Boolean), run = current.join('');
   const options = React.useMemo(() => {
-    const all = zhSplitOptions(run), same = (a, b) => a.length === b.length && a.every((w, i) => w === b[i]);
-    return [current, ...all.filter(o => !same(o, current))];   // what the text shows now comes first
+    return [current, ...zhSplitAlts(current).map(a => a.ws)];   // what the text shows now first, then regroupings, then mere breaking
   }, [run]);
   const [sel, setSel] = React.useState(0);
   const mine = !!(_zhSplits && _zhSplits[run]);
@@ -3475,15 +3492,18 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
   // these characters into dictionary words, or a cut of your own to reset.
   const nearKey = (entry && entry.near) ? entry.near.join('|') : '';
   const splitVer = useZhSplitVer();
+  // Offered on a word only when some of its characters can go into a word together with a
+  // neighbour's (a regrouping that involves this very word: not one between its neighbours
+  // only, and not merely cutting a correct word into its characters), or when the cut here
+  // is one of your own, to reset.
   const splitChoice = React.useMemo(() => {
     if (!nearKey || !cedictData) return null;
     const cur = entry.near.filter(Boolean), run = cur.join('');
-    const alts = zhSplitOptions(run).filter(o => o.length !== cur.length || o.some((w, i) => w !== cur[i]));
-    if (!alts.length && !(_zhSplits && _zhSplits[run])) return null;
-    // The best other cut, and which of its pieces differ from what the text shows now.
-    const at = (ws) => { let p = 0; return ws.map(w => { const k = p + ':' + w; p += [...w].length; return k; }); };
-    const have = new Set(at(cur)), best = alts[0] || cur, keys = at(best);
-    return { best: best.map((w, i) => ({ w, changed: !have.has(keys[i]) })), more: Math.max(0, alts.length - 1) };
+    const from = entry.near[0] ? [...entry.near[0]].length : 0, to = from + [...entry.near[1]].length;   // where the tapped word is
+    const fits = zhSplitAlts(cur).filter(a => a.cross.some(([x, y]) => x < to && y > from));
+    if (!fits.length && !(_zhSplits && _zhSplits[run])) return null;
+    const have = new Set(zhCutKeys(cur)), best = fits[0] || { ws: cur, keys: zhCutKeys(cur) };
+    return { best: best.ws.map((w, i) => ({ w, changed: !have.has(best.keys[i]) })), more: Math.max(0, fits.length - 1) };
   }, [nearKey, splitVer]);
   React.useEffect(() => { setSplitOpen(false); }, [entry && entry.simp]);
   React.useEffect(() => { if (!isOpen || isWide || isStrip) return; scrollLock(true); return () => scrollLock(false); }, [isOpen, isWide, isStrip]);   // no scrolling behind the popup
