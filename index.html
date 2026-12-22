@@ -2662,79 +2662,88 @@ const widePanelRight = () => ({ flex: 1, minWidth: 0, borderLeft: `1px solid ${C
 
 // -- Word strip (book chapters on a phone-sized screen, with the "Word strip" setting on) --
 // A tapped word shows in a small area of fixed height, so the text keeps its room, with a
-// bar of five buttons: previous word, add, mastered, the other language, next word. The bar
-// and the area can each be dragged to the top or the bottom of the screen and stay there.
+// bar of five buttons: previous word, add, mastered, the other language, next word.
+// The small settings button beside the area's X opens adjust mode: there the bar and the
+// area can each be dragged to the top or the bottom of the screen, and the area made taller
+// or shorter by its edge. Done saves that on this device.
 const STRIP_KEY = 'kanji-word-strip', STRIP_PLACE_KEY = 'kanji-strip-place';
-const STRIP_BAR_H = 44, STRIP_AREA_H = 132;
+const STRIP_BAR_H = 44, STRIP_AREA_H = 132, STRIP_AREA_MIN = 84;
 const stripSettingOn = () => { try { return localStorage.getItem(STRIP_KEY) === 'on'; } catch (e) { return false; } };
+const stripClampH = (h) => Math.max(STRIP_AREA_MIN, Math.min(Math.floor(window.innerHeight * 0.5), Math.round(h) || STRIP_AREA_H));
 const stripPlace = () => {
-  try { const p = JSON.parse(localStorage.getItem(STRIP_PLACE_KEY) || 'null'); if (p && (p.bar === 'top' || p.bar === 'bottom') && (p.area === 'top' || p.area === 'bottom')) return p; } catch (e) {}
-  return { bar: 'bottom', area: 'bottom' };
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem(STRIP_PLACE_KEY) || 'null'); } catch (e) {}
+  const ok = (v) => v === 'top' || v === 'bottom';
+  return { bar: (p && ok(p.bar)) ? p.bar : 'bottom', area: (p && ok(p.area)) ? p.area : 'bottom', h: stripClampH(p && p.h) };
 };
 let _stripQuietUntil = 0;   // the page is being scrolled to the next word: not a "scroll up" for the chapter's bars
-function StripIcon({ name }) {
-  const d = name === 'prev' ? 'M15 5l-7 7 7 7' : name === 'next' ? 'M9 5l7 7-7 7' : name === 'add' ? 'M12 5v14M5 12h14' : 'M5 12.5l4.5 4.5L19 7.5';
-  return React.createElement('svg', { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+function StripIcon({ name, size }) {
+  const d = name === 'prev' ? 'M15 5l-7 7 7 7' : name === 'next' ? 'M9 5l7 7-7 7' : name === 'add' ? 'M12 5v14M5 12h14'
+    : name === 'adjust' ? 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5v5M8 14.5v5' : 'M5 12.5l4.5 4.5L19 7.5';
+  return React.createElement('svg', { width: size || 22, height: size || 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
     React.createElement('path', { d }));
 }
 function WordStrip({ buttons, onClose, children }) {
   const [place, setPlace] = React.useState(stripPlace);
+  const [adjust, setAdjust] = React.useState(false);
   const [drag, setDrag] = React.useState(null);     // { who, dy } while one of the two is being moved
-  const dragged = React.useRef(false);
-  const roomB = (place.bar === 'bottom' ? STRIP_BAR_H : 0) + (place.area === 'bottom' ? STRIP_AREA_H : 0);
+  const placeRef = React.useRef(place); placeRef.current = place;
+  const roomB = (place.bar === 'bottom' ? STRIP_BAR_H : 0) + (place.area === 'bottom' ? place.h : 0);
   React.useLayoutEffect(() => {
     const b = document.body;
     b.classList.add('wp-open');
     b.style.paddingBottom = roomB + 'px'; b.style.setProperty('--wp-room', roomB + 'px');
     return () => { b.classList.remove('wp-open'); b.style.paddingBottom = ''; b.style.removeProperty('--wp-room'); };
   }, [roomB]);
-  const placeRef = React.useRef(place); placeRef.current = place;
-  // (Followed on the window, so a fast move that leaves the bar is still the same drag.)
-  const grab = (who) => ({
-    onPointerDown: (e) => {
-      const y0 = e.clientY, id = e.pointerId;
-      dragged.current = false;
-      const move = (ev) => {
-        if (ev.pointerId !== id) return;
-        const dy = ev.clientY - y0;
-        if (!dragged.current && Math.abs(dy) < 12) return;
-        dragged.current = true;
-        setDrag({ who, dy });
-      };
-      const end = (ev) => {
-        if (ev.pointerId !== id) return;
-        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
-        if (!dragged.current) return;
-        setDrag(null);
-        if (ev.type === 'pointercancel') { dragged.current = false; return; }
-        const next = { ...placeRef.current, [who]: ev.clientY < window.innerHeight / 2 ? 'top' : 'bottom' };
-        setPlace(next); try { localStorage.setItem(STRIP_PLACE_KEY, JSON.stringify(next)); } catch (err) {}
-        setTimeout(() => { dragged.current = false; }, 0);
-      };
-      window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
-    },
-    // (The tap that ends a drag is not a press of the button under it.)
-    onClickCapture: (e) => { if (dragged.current) { dragged.current = false; e.stopPropagation(); e.preventDefault(); } }
-  });
+  // Adjust mode only. Followed on the window, so a fast move that leaves the piece is still the same drag.
+  const follow = (e, onMove, onEnd) => {
+    const y0 = e.clientY, id = e.pointerId;
+    e.preventDefault(); e.stopPropagation();
+    const move = (ev) => { if (ev.pointerId === id) onMove(ev.clientY - y0, ev); };
+    const end = (ev) => {
+      if (ev.pointerId !== id) return;
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+      onEnd(ev);
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+  };
+  const moveStart = (who) => (e) => follow(e,
+    (dy) => setDrag({ who, dy }),
+    (ev) => { setDrag(null); if (ev.type !== 'pointercancel') setPlace(o => ({ ...o, [who]: ev.clientY < window.innerHeight / 2 ? 'top' : 'bottom' })); });
+  const sizeStart = (e) => { const h0 = placeRef.current.h, sign = placeRef.current.area === 'bottom' ? -1 : 1; follow(e, (dy) => setPlace(o => ({ ...o, h: stripClampH(h0 + sign * dy) })), () => {}); };
+  const done = () => { try { localStorage.setItem(STRIP_PLACE_KEY, JSON.stringify(placeRef.current)); } catch (err) {} setAdjust(false); };
   const base = 'var(--strip-base, 0px)';
-  const barPos = place.bar === 'top' ? { top: 0 } : { bottom: `calc(${base} + ${place.area === 'bottom' ? STRIP_AREA_H : 0}px)` };
+  const barPos = place.bar === 'top' ? { top: 0 } : { bottom: `calc(${base} + ${place.area === 'bottom' ? place.h : 0}px)` };
   const areaPos = place.area === 'top' ? { top: place.bar === 'top' ? STRIP_BAR_H : 0 } : { bottom: base };
-  const moving = (who) => (drag && drag.who === who) ? { transform: `translateY(${drag.dy}px)`, zIndex: 56, opacity: 0.92, transition: 'none' } : null;
+  const moving = (who) => (drag && drag.who === who) ? { transform: `translateY(${drag.dy}px)`, zIndex: 59, opacity: 0.92, transition: 'none' } : null;
+  const outline = adjust ? { outline: `2px dashed ${C.accent}`, outlineOffset: -2, zIndex: 58, touchAction: 'none', cursor: 'grab' } : null;
+  const edge = place.area === 'bottom' ? { top: -9 } : { bottom: -9 };   // the edge that faces the text
+  // Done sits in the middle of the text that is left between the two pieces.
+  const usedT = (place.bar === 'top' ? STRIP_BAR_H : 0) + (place.area === 'top' ? place.h : 0);
+  const doneY = Math.round(usedT + (window.innerHeight - usedT - roomB) / 2);
   return React.createElement(React.Fragment, null,
-    React.createElement('div', { className: 'wstrip wstrip-bar', ...grab('bar'),
-      style: { ...barPos, height: STRIP_BAR_H, display: 'flex', background: C.paper, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, touchAction: 'none', ...moving('bar') } },
-      buttons.map(b => React.createElement('button', { key: b.key, onClick: b.disabled ? undefined : b.onClick, disabled: !!b.disabled, title: b.title, 'aria-label': b.title,
+    adjust && React.createElement('div', { className: 'wstrip-dim', style: { position: 'fixed', inset: 0, zIndex: 57, background: 'rgba(0,0,0,0.35)', touchAction: 'none' } }),
+    // (Answers the finger lifting too: a tap straight after a drag does not always come through as a click.)
+    adjust && React.createElement('button', { onClick: done, onPointerUp: done, className: 'wstrip-done',
+      style: { ...btn(C.accent, 'white'), flex: 'unset', position: 'fixed', left: '50%', top: doneY, transform: 'translate(-50%, -50%)', zIndex: 60, padding: '10px 28px' } }, 'Done'),
+    React.createElement('div', { className: 'wstrip wstrip-bar', onPointerDown: adjust ? moveStart('bar') : undefined,
+      style: { ...barPos, height: STRIP_BAR_H, display: 'flex', background: C.paper, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, ...outline, ...moving('bar') } },
+      buttons.map(b => React.createElement('button', { key: b.key, onClick: (b.disabled || adjust) ? undefined : b.onClick, disabled: !!b.disabled, title: b.title, 'aria-label': b.title,
         style: { flex: 1, minWidth: 0, border: 'none', background: 'none', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17, fontWeight: 600, lineHeight: 1,
-          color: b.on ? C.accent : C.ink, opacity: (b.disabled && !b.on) ? 0.3 : 1, cursor: b.disabled ? 'default' : 'pointer' } },
+          color: b.on ? C.accent : C.ink, opacity: (b.disabled && !b.on) ? 0.3 : 1, cursor: b.disabled ? 'default' : 'pointer', pointerEvents: adjust ? 'none' : undefined } },
         b.icon ? React.createElement(StripIcon, { name: b.icon }) : b.label))),
-    React.createElement('div', { className: 'wstrip wstrip-area',
-      style: { ...areaPos, height: STRIP_AREA_H, background: C.paper, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, display: 'flex', flexDirection: 'column', ...moving('area') } },
-      // Its top edge is the handle (the rest scrolls when the entry is long).
-      React.createElement('div', { ...grab('area'), style: { height: 14, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'grab' } },
-        React.createElement('div', { style: { width: 36, height: 3, borderRadius: 2, background: C.line } })),
-      React.createElement('button', { onClick: onClose, title: 'Close', 'aria-label': 'Close',
-        style: { position: 'absolute', top: 6, right: 8, background: 'none', border: 'none', fontSize: 15, lineHeight: 1, padding: 6, cursor: 'pointer', color: C.muted } }, '✕'),
-      React.createElement('div', { className: 'wstrip-in', style: { flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', padding: '0 34px 10px 16px' } }, children)));
+    React.createElement('div', { className: 'wstrip wstrip-area', onPointerDown: adjust ? moveStart('area') : undefined,
+      style: { ...areaPos, height: place.h, background: C.paper, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, display: 'flex', flexDirection: 'column', ...outline, ...moving('area') } },
+      // Adjust mode: the edge facing the text is the handle that changes the height.
+      adjust && React.createElement('div', { className: 'wstrip-size', onPointerDown: sizeStart, title: 'Drag to change the height',
+        style: { position: 'absolute', left: 0, right: 0, height: 22, ...edge, display: 'flex', alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'ns-resize', zIndex: 1 } },
+        React.createElement('div', { style: { width: 52, height: 6, borderRadius: 3, background: C.accent } })),
+      !adjust && React.createElement('div', { style: { position: 'absolute', top: 4, right: 6, display: 'flex', alignItems: 'center' } },
+        React.createElement('button', { onClick: () => setAdjust(true), title: 'Move or resize', 'aria-label': 'Move or resize',
+          style: { background: 'none', border: 'none', padding: 6, cursor: 'pointer', color: C.muted, display: 'flex', alignItems: 'center' } }, React.createElement(StripIcon, { name: 'adjust', size: 16 })),
+        React.createElement('button', { onClick: onClose, title: 'Close', 'aria-label': 'Close',
+          style: { background: 'none', border: 'none', fontSize: 15, lineHeight: 1, padding: 6, cursor: 'pointer', color: C.muted } }, '✕')),
+      React.createElement('div', { className: 'wstrip-in', style: { flex: 1, minHeight: 0, overflowY: adjust ? 'hidden' : 'auto', overscrollBehavior: 'contain', padding: '10px 62px 10px 16px', pointerEvents: adjust ? 'none' : undefined } }, children)));
 }
 // A card opened from inside the strip (a character): the usual pop-up, over the page.
 const stripModal = (onClose, backLabel, body) => React.createElement('div', { onClick: onClose,
@@ -4581,7 +4590,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
       [
         ['Colour-code words', ': tint words by status', colorWords, onToggleColorWords],
         ['Wide layout', ': more width on big screens', wideRead, onToggleWideRead],
-        ['Word strip', ': small word area and buttons in books', wordStrip, onToggleWordStrip],
+        ['Word strip', ': reader format for books', wordStrip, onToggleWordStrip],
         ['Hide furigana', ': reveal on hover / hold', hideFurigana, onToggleHideFurigana],
         ['Hide pinyin', ': reveal on hover / hold', hidePinyin, onToggleHidePinyin],
       ].map(([name, hint, on, fn], i) =>
@@ -5920,10 +5929,13 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       if (!document.body.contains(next)) return;
       const r = next.getBoundingClientRect(), pl = stripPlace();
       const hold = (document.body.classList.contains('furibar-on') && window.matchMedia('(hover: none)').matches) ? 48 : 0;
-      const top = (pl.bar === 'top' ? STRIP_BAR_H : 0) + (pl.area === 'top' ? STRIP_AREA_H : 0) + 16;
-      const bottom = window.innerHeight - (pl.bar === 'bottom' ? STRIP_BAR_H : 0) - (pl.area === 'bottom' ? STRIP_AREA_H : 0) - hold - 16;
-      const dy = r.bottom > bottom ? r.bottom - bottom + 48 : r.top < top ? r.top - top - 48 : 0;
-      if (dy) { _stripQuietUntil = Date.now() + 600; window.scrollBy(0, dy); }
+      const top = (pl.bar === 'top' ? STRIP_BAR_H : 0) + (pl.area === 'top' ? pl.h : 0) + 16;
+      const bottom = window.innerHeight - (pl.bar === 'bottom' ? STRIP_BAR_H : 0) - (pl.area === 'bottom' ? pl.h : 0) - hold - 16;
+      // Going down, the page starts to follow once the word passes the middle of what is
+      // visible between the bar and the area (as with the arrow keys on a laptop).
+      const mid = top + (bottom - top) / 2;
+      const dy = r.bottom > mid ? r.bottom - mid : r.top < top ? r.top - top : 0;
+      if (Math.abs(dy) > 1) { _stripQuietUntil = Date.now() + 600; window.scrollBy(0, dy); }
     }, 60);
   };
   const markWord = (e) => {
@@ -9068,7 +9080,8 @@ function BooksMode({ readerProps, onStudyFromText }) {
       onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addBook(f); } }),
     note,
     React.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 } },
-          books.map(b => React.createElement('div', { key: b.id, onClick: () => setNav({ view: 'book', bookId: b.id, ch: 0 }),
+          // The book you opened last comes first (books never opened keep their order, after those).
+          [...books].sort((a, b) => (b.opened || 0) - (a.opened || 0)).map(b => React.createElement('div', { key: b.id, onClick: () => { patchBook(b.id, { opened: Date.now() }); setNav({ view: 'book', bookId: b.id, ch: 0 }); },
             style: { cursor: 'pointer', minWidth: 0 } },
             React.createElement(BookCover, { src: covers[bookCoverKeyOf(b)], title: b.title,
               tags: [b.last ? `CH${b.last.ch + 1}` : null, b.lang === 'zh' ? 'CN' : 'JPN', b.tr ? 'EN' : null, b.mtlFull ? 'MTL' : null].filter(Boolean) }),
