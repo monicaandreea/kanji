@@ -524,8 +524,9 @@ function deriveDuo(accentHex, base, tone) {
     header: base === 'black' ? (grey ? hslToHex(h, 0, 14) : hslToHex(h2, clamp(s, 30, 60), 11)) : t2.header,
     gold: second,
     duo: true,
-    // Mastered (rows, the tile, the tick) is in the second colour too.
-    correct: t2.correct, softGreen: t2.softGreen, softGreenBright: t2.softGreenBright,
+    // Mastered follows the language: Japanese words in your colour (as in Vibrant), Chinese
+    // words in the second colour (rows, the tile, the tick, the Mastered button).
+    correctZh: t2.correct, softGreenZh: t2.softGreen,
     accent2: (() => { const a = rgbToHsl(hexToRgb(t2.accent)); return shown(a.h, a.s, a.l); })(), labelC: second,
     labelJ: grey ? t.muted : shown(h, Math.max(g.s, 35), g.l) };
 }
@@ -719,7 +720,7 @@ function paletteFor(name) {
   _toneNow = name === "custom" ? loadCustomTone() : 'vibrant';
   // (Three colours only the two-colour tones set apart: elsewhere they are the usual ones.)
   const p = name === "dark" ? DARK : name === "custom" ? deriveTheme(loadCustomAccent(), loadCustomBase(), _toneNow) : LIGHT;
-  return { accent2: p.accent, labelC: p.accent, labelJ: p.gold, duo: false, ...p };
+  return { accent2: p.accent, labelC: p.accent, labelJ: p.gold, correctZh: p.correct, softGreenZh: p.softGreen, duo: false, ...p };
 }
 function hexLight(hex) { const r = hexToRgb(hex); return r ? rgbToHsl(r).l : 50; }
 // C is a live object; its properties are swapped when the theme changes.
@@ -2521,12 +2522,13 @@ function MasterCheck({ item }) {
   React.useEffect(() => { setDone(false); }, [item && item.id]);
   if (!item || !_mastery) return null;
   const mastered = done || _mastery.is(item.id);
+  const mc = item.lang === 'zh' ? C.correctZh : C.correct;   // (Contrast / Prism: by language)
   return React.createElement('button', {
     onClick: mastered ? undefined : () => { _mastery.mark(item.id); setDone(true); },
     disabled: mastered, title: mastered ? 'Mastered' : 'Mark as mastered',
     style: { flexShrink: 0, width: 46, borderRadius: 8, fontSize: 16, fontWeight: 700, lineHeight: 1,
-      border: `1px solid ${C.correct}`, background: mastered ? C.correct : 'transparent',
-      color: mastered ? 'white' : C.correct, cursor: mastered ? 'default' : 'pointer' } }, '✓');
+      border: `1px solid ${mc}`, background: mastered ? mc : 'transparent',
+      color: mastered ? 'white' : mc, cursor: mastered ? 'default' : 'pointer' } }, '✓');
 }
 
 // The word popups as a panel along the bottom of a book's text on a wide screen
@@ -3301,7 +3303,7 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
       // Optional status colour (in-list / studying / mastered), as for Japanese words.
       const st = _zhStatusMap ? _zhStatusMap[s.text] : null;
       const twCls = (_zhStatusAll && _zhStatusAll[s.text] === 'mastered') ? 'tw tw-m' : 'tw';
-      const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${zhIsShared(s.text) ? pairUnderline() : zhUnderline()}`, paddingBottom: 1, ...(st ? { color: C[STATUS_COLOR_KEY[st]] } : {}) };
+      const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${zhIsShared(s.text) ? pairUnderline() : zhUnderline()}`, paddingBottom: 1, ...(st ? { color: st === 'mastered' ? C.correctZh : C[STATUS_COLOR_KEY[st]] } : {}) };
       // In saved texts, show the word's pinyin above it as a ruby (tone marks from
       // CC-CEDICT). Visibility is governed by CSS, exactly like Japanese furigana.
       const py = pinyin && entry && entry.pinyin ? (fixes[i] || entry.pinyin) : null;
@@ -4335,6 +4337,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
   // Chinese one, pinyin as the reading, Chinese example sentences.
   const isZh = !!(editItem && editItem.lang === 'zh');
   const SA = isZh ? C.accent2 : C.accent;   // (Contrast / Prism: a Chinese word's sheet is in the second colour)
+  const SM = isZh ? C.correctZh : C.correct, SMS = isZh ? C.softGreenZh : C.softGreen;
   const [word, setWord] = useState(editItem ? editItem.word : '');
   const [reading, setReading] = useState(editItem ? (editItem.reading||'') : '');
   const [meanings, setMeanings] = useState(editItem ? (editItem.meanings||[]).join(', ') : '');
@@ -4434,8 +4437,8 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
     React.createElement('button', {
       onClick: () => { if (!isMastered) onMarkMastered(); },
       disabled: isMastered,
-      style:{ padding:'9px 4px', borderRadius:8, border:`1px solid ${C.correct}`,
-        background: isMastered ? C.softGreen : 'transparent', color:C.correct,
+      style:{ padding:'9px 4px', borderRadius:8, border:`1px solid ${SM}`,
+        background: isMastered ? SMS : 'transparent', color:SM,
         cursor: isMastered ? 'default' : 'pointer', fontSize:11, fontWeight:600, lineHeight:1.2 }
     }, isMastered ? '✓ Mastered' : 'Mastered'),
     React.createElement('button', {
@@ -5117,6 +5120,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
   const isZh = lang === 'zh'; // same screen for Chinese words; only the reading and the add forms differ
   // Contrast / Prism: the Chinese list is in the second colour (in every other tone the two are the same).
   const A = isZh ? C.accent2 : C.accent, A2 = isZh ? C.accent : C.accent2;
+  const MC = isZh ? C.correctZh : C.correct, MS = isZh ? C.softGreenZh : C.softGreen;   // mastered: by language
   // 中 (on the Japanese list) / 日 (on the Chinese list): only the words that are also a word
   // in the other language, written with the same characters, whatever they mean there.
   const [eqReady, setEqReady] = useState(0);
@@ -5279,7 +5283,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
         onResetWord:()=>{ onResetWord(editing.id); setEditing(null); },
         onMarkMastered:()=>{ onMarkMastered(editing.id); setEditing(null); } })}
       <div style={{ display:'flex', gap:8 }}>
-        {[['Total','all',items.length,A],['Studying','studied',studied,C.gold],['Mastered','mastered',mastered,C.correct],['New','new',unseen,C.muted]].map(([l,key,v,c])=>{
+        {[['Total','all',items.length,A],['Studying','studied',studied,C.gold],['Mastered','mastered',mastered,MC],['New','new',unseen,C.muted]].map(([l,key,v,c])=>{
           const on = filter===key;
           return React.createElement('button', { key:l, onClick:()=>setFilter(on && key!=='all' ? 'all' : key),
             style:{ flex:1, textAlign:'center', padding:'12px 4px', cursor:'pointer',
@@ -5396,9 +5400,9 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
             onClick:()=> onOpenSheet ? onOpenSheet(item) : setEditing(item),   // (wide layout: its card beside the list)
             title:'View word',
             style:{ display:'flex', alignItems:'center', gap:10, cursor:'pointer',
-              background: isMastered ? C.softGreen : C.card,
+              background: isMastered ? MS : C.card,
               borderRadius:8, padding:'10px 12px',
-              border:`1px solid ${inActive ? C.gold : (isMastered ? C.correct : C.line)}` }},
+              border:`1px solid ${inActive ? C.gold : (isMastered ? MC : C.line)}` }},
             React.createElement('div', { style:{ fontSize:22, fontWeight:700, color:C.ink, lineHeight:1.25,
               wordBreak:'break-all', maxWidth:'45%', flexShrink:0 } },
               React.createElement(TappableKanji, { text:item.word, onTapKanji })),
@@ -5413,7 +5417,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
                 : total===0
                   ? null
                   : React.createElement(React.Fragment, null,
-                      React.createElement('div', { style:{ color:streak>0?C.correct:C.muted, fontWeight:700 } }, `${streak}/${masteryTarget}`),
+                      React.createElement('div', { style:{ color:streak>0?MC:C.muted, fontWeight:700 } }, `${streak}/${masteryTarget}`),
                       React.createElement('div', { style:{ color:C.muted, fontSize:11 } }, `✓${p.correct} ✗${p.wrong}`)
                     )
             ),
@@ -5428,7 +5432,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
             isMastered
               ? React.createElement('div', { title:'Mastered (reset to add back to active set)',
                   style:{ width:26, height:26, flexShrink:0, display:'flex', alignItems:'center',
-                    justifyContent:'center', color:C.correct, fontSize:14 } }, '✓')
+                    justifyContent:'center', color:MC, fontSize:14 } }, '✓')
               : React.createElement('button', {
                   onClick:(e)=>{ e.stopPropagation(); inActive ? onRemoveFromActive(item.id) : onAddToActive(item.id); },
                   title: inActive ? 'In active set (tap to remove)' : 'Add to active set',
