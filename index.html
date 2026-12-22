@@ -1790,7 +1790,7 @@ function zhBestSplit(run) {
   return out;
 }
 // Every way of cutting a short run into dictionary words (single characters always count),
-// the ones with the fewest pieces first; all-single-character cuts only when there is nothing else.
+// the ones with the fewest pieces first; for longer runs, all-single-character cuts only when there is nothing else.
 function zhSplitOptions(run) {
   const chars = [...run], n = chars.length, found = [];
   const go = (at, acc) => {
@@ -1806,7 +1806,8 @@ function zhSplitOptions(run) {
   go(0, []);
   const score = (ws) => ws.reduce((t, w) => t + zhWordScore(w, [...w].length), 0);
   const multi = found.filter(ws => ws.some(w => [...w].length > 1));
-  return (multi.length ? multi : found).sort((a, b) => a.length - b.length || score(b) - score(a)).slice(0, 8);
+  // (A run of two or three characters keeps its all-single cut: 我去 may well be 我 + 去.)
+  return ((multi.length && n > 3) ? multi : found).sort((a, b) => a.length - b.length || score(b) - score(a)).slice(0, 8);
 }
 
 function segmentChinese(text) {
@@ -2744,7 +2745,7 @@ function StripIcon({ name, size }) {
   return React.createElement('svg', { width: size || 22, height: size || 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
     React.createElement('path', { d }));
 }
-function WordStrip({ buttons, onClose, children }) {
+function WordStrip({ buttons, onClose, children, extra }) {
   const [place, setPlace] = React.useState(stripPlace);
   const [adjust, setAdjust] = React.useState(false);
   const [drag, setDrag] = React.useState(null);     // { who, dy } while one of the two is being moved
@@ -2815,11 +2816,12 @@ function WordStrip({ buttons, onClose, children }) {
         style: { position: 'absolute', left: 0, right: 0, height: 22, ...edge, display: 'flex', alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'ns-resize', zIndex: 1 } },
         React.createElement('div', { style: { width: 52, height: 6, borderRadius: 3, background: C.accent } })),
       !adjust && React.createElement('div', { style: { position: 'absolute', top: 4, right: 6, display: 'flex', alignItems: 'center' } },
+        extra,
         React.createElement('button', { onClick: () => setAdjust(true), title: 'Move or resize', 'aria-label': 'Move or resize',
           style: { background: 'none', border: 'none', padding: 6, cursor: 'pointer', color: C.muted, display: 'flex', alignItems: 'center' } }, React.createElement(StripIcon, { name: 'adjust', size: 16 })),
         React.createElement('button', { onClick: onClose, title: 'Close', 'aria-label': 'Close',
           style: { background: 'none', border: 'none', fontSize: 15, lineHeight: 1, padding: 6, cursor: 'pointer', color: C.muted } }, '✕')),
-      React.createElement('div', { className: 'wstrip-in', style: { flex: 1, minHeight: 0, overflowY: adjust ? 'hidden' : 'auto', overscrollBehavior: 'contain', padding: '10px 62px 10px 16px', pointerEvents: adjust ? 'none' : undefined } }, children)));
+      React.createElement('div', { className: 'wstrip-in', style: { flex: 1, minHeight: 0, overflowY: adjust ? 'hidden' : 'auto', overscrollBehavior: 'contain', padding: `10px ${extra ? 88 : 62}px 10px 16px`, pointerEvents: adjust ? 'none' : undefined } }, children)));
 }
 // A card opened from inside the strip (a character): the usual pop-up, over the page.
 const stripModal = (onClose, backLabel, body) => React.createElement('div', { onClick: onClose,
@@ -3469,6 +3471,20 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
   const [stripJa, setStripJa] = React.useState(false), [stripM, setStripM] = React.useState(false);
   React.useEffect(() => { setStripJa(false); setStripM(false); }, [entry && entry.simp]);
   const [splitOpen, setSplitOpen] = React.useState(false);
+  // "Wrong split?" is only offered when there is something to choose: another way to cut
+  // these characters into dictionary words, or a cut of your own to reset.
+  const nearKey = (entry && entry.near) ? entry.near.join('|') : '';
+  const splitVer = useZhSplitVer();
+  const splitChoice = React.useMemo(() => {
+    if (!nearKey || !cedictData) return null;
+    const cur = entry.near.filter(Boolean), run = cur.join('');
+    const alts = zhSplitOptions(run).filter(o => o.length !== cur.length || o.some((w, i) => w !== cur[i]));
+    if (!alts.length && !(_zhSplits && _zhSplits[run])) return null;
+    // The best other cut, and which of its pieces differ from what the text shows now.
+    const at = (ws) => { let p = 0; return ws.map(w => { const k = p + ':' + w; p += [...w].length; return k; }); };
+    const have = new Set(at(cur)), best = alts[0] || cur, keys = at(best);
+    return { best: best.map((w, i) => ({ w, changed: !have.has(keys[i]) })), more: Math.max(0, alts.length - 1) };
+  }, [nearKey, splitVer]);
   React.useEffect(() => { setSplitOpen(false); }, [entry && entry.simp]);
   React.useEffect(() => { if (!isOpen || isWide || isStrip) return; scrollLock(true); return () => scrollLock(false); }, [isOpen, isWide, isStrip]);   // no scrolling behind the popup
   const panelRef = React.useRef(null);
@@ -3525,9 +3541,23 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
     React.createElement('span', { style: { fontSize: 16, color: C.accent, fontWeight: 600, marginLeft: 10 } }, entry.pinyin),
     showTrad && React.createElement('span', { style: { fontSize: 13, color: C.muted, marginLeft: 10 } }, `trad. ${entry.trad}`));
   const zhCloseEl = React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕');
-  // "Wrong split?" (a word tapped in a book or a saved text): choose how it and its neighbours are cut.
-  const splitLinkEl = (align) => (canSplit && entry.near) ? React.createElement('div', { style: { textAlign: align, marginTop: 10 } },
-    React.createElement('button', { onClick: () => setSplitOpen(true), className: 'zh-split-link', style: { background: 'none', border: 'none', padding: 0, fontSize: 12, color: C.muted, cursor: 'pointer' } }, 'Wrong split?')) : null;
+  // Choosing how a word and its neighbours are cut (a word tapped in a book or a saved text,
+  // and only when there is another way to cut them). In the pop-up and the word strip it is a
+  // small icon by the X; in the wide book view's panels, a line showing the best other cut.
+  const canPick = !!(canSplit && entry.near && splitChoice);
+  const splitIconEl = canPick ? React.createElement('button', { onClick: () => setSplitOpen(true), className: 'zh-split-link', title: 'Split differently', 'aria-label': 'Split differently',
+    style: { background: 'none', border: 'none', padding: 4, cursor: 'pointer', color: C.muted, display: 'flex', alignItems: 'center' } },
+    React.createElement('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+      React.createElement('path', { d: 'M3 12h6M9 12l5-6h7M9 12l5 6h7' }))) : null;
+  const splitLineEl = (top) => canPick ? React.createElement('button', { onClick: () => setSplitOpen(true), className: 'zh-split-link', title: 'Split differently',
+    style: { display: 'inline-flex', alignSelf: 'flex-start', alignItems: 'baseline', gap: 5, maxWidth: '100%', background: 'none', border: 'none', padding: 0, marginTop: top, cursor: 'pointer', fontSize: 13, color: C.muted, textAlign: 'left', whiteSpace: 'nowrap' } },
+    React.createElement('span', { style: { flexShrink: 0 } }, 'or'),
+    splitChoice.best.map((x, i) => React.createElement(React.Fragment, { key: i },
+      i > 0 && React.createElement('span', { style: { flexShrink: 0 } }, '·'),
+      // (No room: the unchanged neighbours are shortened, the pieces that change stay whole.)
+      React.createElement('span', { lang: 'zh-Hans', style: x.changed ? { color: C.ink, flexShrink: 0 } : { minWidth: '1em', overflow: 'hidden', textOverflow: 'ellipsis' } }, x.w))),
+    splitChoice.more > 0 && React.createElement('span', { style: { flexShrink: 0 } }, '+' + splitChoice.more),
+    React.createElement('span', { style: { flexShrink: 0 } }, '›')) : null;
   const splitEl = splitOpen ? React.createElement(ZhSplitPicker, { near: entry.near, onClose: () => setSplitOpen(false), onSaved: () => { setSplitOpen(false); onClose(); } }) : null;
   if (isStrip) {
     const canSave = !!(_zhSave && entry.pinyin && entry.defs && entry.defs.length);
@@ -3535,7 +3565,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
     const saved = _zhSave ? (_zhSave.list || []).find(x => x.word === entry.simp) : null;
     const mastered = !!saved && (stripM || !!(_mastery && _mastery.is(saved.id)));
     return React.createElement(React.Fragment, null,
-      React.createElement(WordStrip, { onClose, buttons: [
+      React.createElement(WordStrip, { onClose, extra: splitIconEl, buttons: [
           { key: 'prev', icon: 'prev', title: 'Previous word', onClick: () => strip.step(-1) },
           { key: 'add', icon: 'add', title: have || added ? 'In your words' : 'Add to my words', disabled: !canSave || have || added,
             onClick: () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs, src: entry.src || null }); setAdded(true); } },
@@ -3544,7 +3574,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
           { key: 'next', icon: 'next', title: 'Next word', onClick: () => strip.step(1) }] },
         stripJa
           ? React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, onTapJa, onTapChar: setCharView })
-          : React.createElement(React.Fragment, null, zhTitleEl, zhLabelEl(4), zhDefsEl, splitLinkEl('left'))),
+          : React.createElement(React.Fragment, null, zhTitleEl, zhLabelEl(4), zhDefsEl)),
       splitEl,
       charView && stripModal(() => setCharView(null), entry.simp, React.createElement(React.Fragment, null,
         React.createElement(KanjiInfoCard, { char: charView }),
@@ -3571,18 +3601,19 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
         React.createElement('div', { style: widePanelHead() }, zhTitleEl, React.createElement('div', { style: { flex: 1 } }), zhAddEl, zhCloseEl),
         // The Chinese entry on the left, everything Japanese on the right.
         React.createElement('div', { style: { display: 'flex', gap: 20, alignItems: 'flex-start' } },
-          React.createElement('div', { style: { flex: 1, minWidth: 0 } }, zhLabelEl(0), zhDefsEl, splitLinkEl('left')),
+          React.createElement('div', { style: { flex: 1, minWidth: 0, ...(canPick ? { alignSelf: 'stretch', display: 'flex', flexDirection: 'column' } : {}) } }, zhLabelEl(0), zhDefsEl,
+            canPick && React.createElement('div', { style: { flex: 1, minHeight: 12 } }), splitLineEl(0)),
           React.createElement('div', { className: 'wp-right', style: widePanelRight() },
             React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, onTapJa, onTapChar: setCharView })))
       ) : React.createElement(React.Fragment, null,
       React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' } },
         zhTitleEl,
-        zhCloseEl
+        (!docked && splitIconEl) ? React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 } }, splitIconEl, zhCloseEl) : zhCloseEl
       ),
       zhLabelEl(10),
       zhDefsEl,
       zhAddEl,
-      splitLinkEl('right'),
+      docked ? splitLineEl(10) : null,
       React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, divider: true, onTapJa, onTapChar: setCharView })
       )
     )
