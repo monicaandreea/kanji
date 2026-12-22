@@ -2638,6 +2638,88 @@ function DockHandle({ who }) {
 const widePanelHead = () => ({ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 12, marginBottom: 12, borderBottom: `1px solid ${C.line}` });
 const widePanelRight = () => ({ flex: 1, minWidth: 0, borderLeft: `1px solid ${C.line}`, paddingLeft: 20 });
 
+// -- Wide layout for the Words and Dictionary tabs (laptop, with "Wide layout" on) --------
+// Words: a word's sheet opens as a card beside the list and the list stays usable. One
+// Japanese word and one Chinese word can be open together: one on each side, or one under
+// the other when only one side has room. When the window also has room for it, both lists
+// show next to each other. Dictionary: every opened kanji is a card beside the grid.
+// A window too narrow for a card beside the list works exactly as on a phone.
+const SIDE_W = 340, SIDE_GAP = 16, SIDE_TOP = 65, WORDS_ONE = 380, WORDS_TWO = 756;
+const sideFine = () => { try { return window.matchMedia('(hover: hover) and (pointer: fine)').matches; } catch (e) { return false; } };
+function useViewW() {
+  const get = () => document.documentElement.clientWidth;
+  const [w, setW] = React.useState(get);
+  React.useEffect(() => { const f = () => setW(get()); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f); }, []);
+  return w;
+}
+// 0 = as on a phone, 1 = one list with the sheets at its side, 2 = both lists as well.
+function wordsTier(vw, wideOn) {
+  if (!wideOn || !sideFine()) return 0;
+  if (vw >= WORDS_TWO + 40 + 2 * (SIDE_W + SIDE_GAP)) return 2;
+  return vw >= WORDS_ONE + 40 + SIDE_W + SIDE_GAP ? 1 : 0;
+}
+const sideCardStyle = () => ({ background: C.paper, border: `1px solid ${C.line}`, borderRadius: 14, boxShadow: '0 4px 18px rgba(0,0,0,0.14)', boxSizing: 'border-box' });
+// The cards at one side of the list, one under the other. A short card takes the height it
+// needs and the other the rest; when both are long each gets half and scrolls inside.
+function SideColumn({ cards }) {
+  const inner = React.useRef({});
+  const [nat, setNat] = React.useState({});
+  const [, tick] = React.useState(0);
+  const keys = cards.map(c => c.key).join('|');
+  React.useLayoutEffect(() => {
+    const measure = () => {
+      const n = {};
+      cards.forEach(c => { const el = inner.current[c.key]; if (el) n[c.key] = el.offsetHeight + 2; });
+      setNat(o => (Object.keys(n).length === Object.keys(o).length && Object.keys(n).every(k => Math.abs(n[k] - (o[k] || 0)) < 1)) ? o : n);
+    };
+    measure();
+    let raf = 0;
+    const later = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(measure); };
+    const ro = window.ResizeObserver ? new ResizeObserver(later) : null;
+    if (ro) cards.forEach(c => { const el = inner.current[c.key]; if (el) ro.observe(el); });
+    const onR = () => tick(x => x + 1);
+    window.addEventListener('resize', onR);
+    return () => { cancelAnimationFrame(raf); if (ro) ro.disconnect(); window.removeEventListener('resize', onR); };
+  }, [keys]);
+  const H = window.innerHeight - SIDE_TOP - 16, gap = 12, cap = {};
+  cards.forEach(c => { cap[c.key] = H; });
+  if (cards.length === 2) {
+    const [a, b] = cards.map(c => nat[c.key] || 0), half = Math.floor((H - gap) / 2);
+    if (a + b + gap > H) {
+      if (a <= half) { cap[cards[0].key] = a; cap[cards[1].key] = H - gap - a; }
+      else if (b <= half) { cap[cards[1].key] = b; cap[cards[0].key] = H - gap - b; }
+      else { cap[cards[0].key] = half; cap[cards[1].key] = half; }
+    }
+  }
+  return React.createElement('div', { className: 'side-col', style: { width: SIDE_W, flexShrink: 0, position: 'sticky', top: SIDE_TOP, alignSelf: 'flex-start', display: 'flex', flexDirection: 'column', gap } },
+    cards.map(c => React.createElement('div', { key: c.key, className: 'side-card', style: { ...sideCardStyle(), maxHeight: cap[c.key], overflowY: 'auto', overscrollBehavior: 'contain' } },
+      React.createElement('div', { ref: el => { inner.current[c.key] = el; } }, c.node))));
+}
+// The grip at the top of a side card: drag it across to put the card on the other side.
+function SideGrip({ side, onSide }) {
+  const [drag, setDrag] = React.useState(null);
+  const zoneAt = (x) => { const vw = window.innerWidth; return x < vw * 0.35 ? 'left' : x > vw * 0.65 ? 'right' : null; };
+  const down = (e) => { if (e.pointerType === 'touch') return; e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} setDrag({ x: e.clientX }); };
+  const move = (e) => { if (drag) setDrag({ x: e.clientX }); };
+  const up = (e) => { if (!drag) return; const z = zoneAt(e.clientX); setDrag(null); if (z && z !== side) onSide(z); };
+  const over = drag ? zoneAt(drag.x) : null;
+  // The areas are drawn in the space beside the list, never on top of it.
+  const area = (k) => {
+    const m = document.querySelector('.side-main'), r = m ? m.getBoundingClientRect() : null, vw = document.documentElement.clientWidth;
+    if (!r) return k === 'left' ? { left: 12, width: 28 } : { right: 12, width: 28 };
+    const free = k === 'left' ? r.left - SIDE_GAP - 12 : vw - 12 - (r.right + SIDE_GAP);
+    const w = Math.max(28, Math.min(SIDE_W, Math.round(free)));
+    return k === 'left' ? { left: Math.max(12, Math.round(r.left - SIDE_GAP - w)), width: w } : { left: Math.round(r.right + SIDE_GAP), width: w };
+  };
+  const zone = (key, label) => { const st = area(key); return React.createElement('div', { key, style: { position: 'fixed', zIndex: 400, pointerEvents: 'none', borderRadius: 12, boxSizing: 'border-box',
+    border: `2px dashed ${C.accent}`, background: over === key ? C.accent : 'transparent', opacity: over === key ? 0.28 : 0.7, top: SIDE_TOP, bottom: 16,
+    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.accent, textAlign: 'center', overflow: 'hidden', ...st } }, (over === key || key === side || st.width < 110) ? null : label); };
+  return React.createElement('div', { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: () => setDrag(null), title: 'Drag to the other side',
+    className: 'side-grip', style: { display: 'flex', justifyContent: 'center', padding: '2px 0 10px', cursor: drag ? 'grabbing' : 'grab', touchAction: 'none', flexShrink: 0 } },
+    React.createElement('div', { style: { width: 40, height: 4, borderRadius: 2, background: drag ? C.accent : C.line } }),
+    drag && [zone('left', 'Left of the list'), zone('right', 'Right of the list')]);
+}
+
 function WordPopup({ token, onClose, onAdd, existing }) {
   const isWide = !!(token && token.wide);
   React.useEffect(() => { if (isWide) return; scrollLock(true); return () => scrollLock(false); }, [isWide]);   // no scrolling behind the popup
@@ -3864,7 +3946,7 @@ function ExampleFinder({ word, existingSentences, onAdd, onClose, onTapWord, zh 
   );
 }
 
-function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemove, onResetWord, onMarkMastered, onTapWord, library, onOpenText, onOpenDict, inUserDict }) {
+function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemove, onResetWord, onMarkMastered, onTapWord, library, onOpenText, onOpenDict, inUserDict, panel }) {
   // A saved Chinese word uses this same sheet: Japanese section instead of the
   // Chinese one, pinyin as the reading, Chinese example sentences.
   const isZh = !!(editItem && editItem.lang === 'zh');
@@ -4121,15 +4203,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
     )
   );
 
-  return React.createElement('div', {
-    onClick: onClose,
-    style:{ position:'fixed', inset:0, background:'rgba(0,0,0,0.4)', zIndex:100,
-      display:'flex', alignItems:'flex-end', justifyContent:'center' }},
-    React.createElement('div', {
-      onClick: (e) => e.stopPropagation(),
-      style:{ background:C.paper, borderRadius:'16px 16px 0 0', padding:24,
-        width:'100%', maxWidth:480, maxHeight:'85vh', overflowY:'auto' }},
-      (isZh && charView) ? React.createElement(React.Fragment, null,
+  const sheetIn = (isZh && charView) ? React.createElement(React.Fragment, null,
         React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
           React.createElement('button', { onClick: () => setCharView(null),
             style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 13, padding: 0 } }, `← back to ${(editItem.word || '').trim()}`),
@@ -4158,7 +4232,18 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
         React.createElement('button', { onClick:onClose, style:{ background:'none', border:'none', fontSize:20, cursor:'pointer', color:C.muted } }, '✕')
       ),
       (isEdit && !editingFields) ? React.createElement(React.Fragment, null, viewBody, actionRow) : formBody
-      )
+      );
+  // Beside the Words list (wide layout): the same sheet as a card, with its grip on top.
+  if (panel) return React.createElement('div', { style:{ padding:'10px 20px 20px' } }, panel, sheetIn);
+  return React.createElement('div', {
+    onClick: onClose,
+    style:{ position:'fixed', inset:0, background:'rgba(0,0,0,0.4)', zIndex:100,
+      display:'flex', alignItems:'flex-end', justifyContent:'center' }},
+    React.createElement('div', {
+      onClick: (e) => e.stopPropagation(),
+      style:{ background:C.paper, borderRadius:'16px 16px 0 0', padding:24,
+        width:'100%', maxWidth:480, maxHeight:'85vh', overflowY:'auto' }},
+      sheetIn
     )
   );
 }
@@ -4376,9 +4461,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
     })(),
     React.createElement('div', { style: { height: 1, background: C.line, marginBottom: 24 } }),
 
-    React.createElement('div', { style: { fontSize: 14, color: C.ink, fontWeight: 600, marginBottom: 8 } }, 'Sync'),
-    React.createElement('div', { style: { color: C.muted, fontSize: 13, marginBottom: 12, lineHeight: 1.6 } },
-      'The app doesn\u2019t perform auto-syncing, only auto-checking. The move is always in your hands. Check compares without changing anything; Upload and Download move data the direction you choose.'),
+    React.createElement('div', { style: { fontSize: 14, color: C.ink, fontWeight: 600, marginBottom: 12 } }, 'Sync'),
     React.createElement('div', { style: { display: 'flex', gap: 8 } },
       [['\u21C5', 'Check', onCheck], ['\u2191', 'Upload', onPushToCloud], ['\u2193', 'Download', onPullFromCloud]].map(([sym, label, fn]) =>
         React.createElement('button', { key: label, onClick: () => { if (!syncing && fn) fn(); }, disabled: syncing,
@@ -4479,9 +4562,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
 
     React.createElement('div', { style: { fontSize: 14, color: C.ink, fontWeight: 600, marginBottom: 8 } }, 'Correct answers to master'),
     React.createElement('div', { style: { color: C.muted, fontSize: 13, marginBottom: 12, lineHeight: 1.6 } },
-      React.createElement('span', null, 'How many times in a row you need to answer a word correctly before it counts as mastered.'),
-      React.createElement('span', { style: { display: 'block', marginTop: 8 } },
-        'Changing this only affects words mastered through practice. If you raise it those words return for more review. Words you mark “Mastered” by hand stay mastered no matter what you set here. If you wish to bring them back to practice sessions, use the reset button.')
+      React.createElement('span', null, 'How many times in a row you need to answer a word correctly before it counts as mastered.')
     ),
     React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 10 } },
       [3, 5, 7, 10].map(n =>
@@ -4645,7 +4726,7 @@ function AddListForm({ onMerge, onClose }) {
   );
 }
 
-function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetWord, onMarkMastered, activeIds, onAddToActive, onRemoveFromActive, onAddAllToActive, onEmptyActive, masteryTarget, onTapKanji, onTapWord, onReshuffle, sortMode, setSortMode, sortDir, setSortDir, activeSortNonce, setActiveSortNonce, search, setSearch, filter, setFilter, lang, onOpenDict, inUserDict, eqOnly, setEqOnly, onOpenPair, library, onOpenText }) {
+function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetWord, onMarkMastered, activeIds, onAddToActive, onRemoveFromActive, onAddAllToActive, onEmptyActive, masteryTarget, onTapKanji, onTapWord, onReshuffle, sortMode, setSortMode, sortDir, setSortDir, activeSortNonce, setActiveSortNonce, search, setSearch, filter, setFilter, lang, onOpenDict, inUserDict, eqOnly, setEqOnly, onOpenPair, library, onOpenText, onOpenSheet }) {
   const isZh = lang === 'zh'; // same screen for Chinese words; only the reading and the add forms differ
   // 中 (on the Japanese list) / 日 (on the Chinese list): only the words that are also a word
   // in the other language, written with the same characters, whatever they mean there.
@@ -4923,7 +5004,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
             ? React.createElement('div', { key:'lbl-partial', style:{ fontSize:11, color:C.muted, textTransform:'uppercase', letterSpacing:1, fontWeight:600, marginTop: i===0?0:8, marginBottom:-2 } }, 'Partial matches')
             : null;
           const row = React.createElement('div', { key:item.id,
-            onClick:()=>setEditing(item),
+            onClick:()=> onOpenSheet ? onOpenSheet(item) : setEditing(item),   // (wide layout: its card beside the list)
             title:'View word',
             style:{ display:'flex', alignItems:'center', gap:10, cursor:'pointer',
               background: isMastered ? C.softGreen : C.card,
@@ -8806,7 +8887,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
 }
 
 // -- Kanji dictionary tab -------------------------------------------------
-function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search: searchProp, setSearch: setSearchProp, returnTo, onReturn, openKanjiChar, onOpenKanjiDone }) {
+function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search: searchProp, setSearch: setSearchProp, returnTo, onReturn, openKanjiChar, onOpenKanjiDone, wide, viewW }) {
   // Search can be controlled from App (so other screens can open the dictionary
   // pre-loaded with a word); fall back to local state if not provided.
   const [searchLocal, setSearchLocal] = useState('');
@@ -8820,12 +8901,16 @@ function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search
   const scrollRef = React.useRef(0);
 
   // Remember scroll position when opening a detail; restore it when going back.
-  const openKanji = (k) => { scrollRef.current = window.scrollY; setSelected(k); window.scrollTo(0, 0); };
+  // Wide layout: the grid stays, and every kanji you open is a card beside it (the newest first).
+  const [cards, setCards] = useState([]);
+  const openCard = (k) => setCards(c => [k, ...c.filter(x => x !== k)]);
+  const openKanji = (k) => { if (wide) { openCard(k); return; } scrollRef.current = window.scrollY; setSelected(k); window.scrollTo(0, 0); };
+  React.useEffect(() => { if (wide && selected) { openCard(selected); setSelected(null); } }, [wide, selected]);
   const backToGrid = () => { setSelected(null); requestAnimationFrame(() => window.scrollTo(0, scrollRef.current)); };
   // Auto-open a kanji's entry when asked from outside (the "open in dictionary"
   // button on a single-kanji word).
   React.useEffect(() => {
-    if (openKanjiChar) { setSelected(openKanjiChar); window.scrollTo(0, 0); onOpenKanjiDone && onOpenKanjiDone(); }
+    if (openKanjiChar) { if (wide) openCard(openKanjiChar); else { setSelected(openKanjiChar); window.scrollTo(0, 0); } onOpenKanjiDone && onOpenKanjiDone(); }
   }, [openKanjiChar]);
 
   // Build map: kanji char -> list of words containing it
@@ -8884,7 +8969,7 @@ function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search
   }
 
   // Detail view for a single kanji
-  if (selected) {
+  if (selected && !wide) {
     const words = [...(kanjiMap[selected] || [])].sort((a, b) => compareReading(a, b));
     // If we were sent straight here from a text (single-kanji lookup), "back"
     // returns to that text directly rather than dropping onto the dictionary grid.
@@ -8939,7 +9024,7 @@ function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search
   }
 
   // Grid of all kanji
-  return React.createElement('div', { style:{ display:'flex', flexDirection:'column', gap:16 } },
+  const grid = React.createElement('div', { style:{ display:'flex', flexDirection:'column', gap:16 } },
     returnTo && React.createElement('button', { onClick: onReturn,
       style: { background: 'none', border: 'none', color: C.accent, fontSize: 13, fontWeight: 600,
         cursor: 'pointer', padding: 0, alignSelf: 'flex-start' } }, '← Back to text'),
@@ -8969,6 +9054,62 @@ function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search
                 return n ? `${n} word${n===1?'':'s'}` : 'look up'; })())
           ))
         )
+  );
+  if (!wide) return grid;
+  // Wide layout: the grid takes the free width; the cards sit side by side while they fit,
+  // the rest go underneath, and that side scrolls by itself.
+  const perRow = Math.min(cards.length, Math.max(1, Math.floor(((viewW || 0) - 40 - 480 - SIDE_GAP + 12) / (SIDE_W + 12))));
+  return React.createElement('div', { style: { display: 'flex', justifyContent: 'center', alignItems: 'flex-start', gap: SIDE_GAP } },
+    React.createElement('div', { className: 'side-main', style: { flex: '1 1 0', minWidth: 0, maxWidth: 860 } }, grid),
+    cards.length > 0 && React.createElement('div', { className: 'dict-cards', style: { width: perRow * SIDE_W + (perRow - 1) * 12, flexShrink: 0, position: 'sticky', top: SIDE_TOP, alignSelf: 'flex-start',
+        maxHeight: `calc(100vh - ${SIDE_TOP + 16}px)`, overflowY: 'auto', overscrollBehavior: 'contain', display: 'flex', flexWrap: 'wrap', alignContent: 'flex-start', alignItems: 'flex-start', gap: 12 } },
+      cards.map(k => React.createElement(KanjiSideCard, { key: k, char: k, kanjiMap, zhKanjiMap, cedReady, onEditWord, onTapKanji: openCard,
+        onClose: () => setCards(c => c.filter(x => x !== k)) }))));
+}
+
+// One opened kanji beside the Dictionary grid (wide layout): what its page shows, as a card.
+function KanjiSideCard({ char, kanjiMap, zhKanjiMap, cedReady, onEditWord, onTapKanji, onClose }) {
+  const [wordsLang, setWordsLang] = useState('all');
+  const words = [...(kanjiMap[char] || [])].sort((a, b) => compareReading(a, b));
+  const simpCh = cedReady ? kanjiToSimp(char) : char;
+  const zhList = [...(zhKanjiMap[simpCh] || [])].sort((a, b) => compareReading(a, b));
+  const both = zhList.length > 0 && words.length > 0;
+  const lang = both ? wordsLang : 'all';
+  const shown = lang === 'ja' ? words : lang === 'zh' ? zhList : [...words, ...zhList];
+  return React.createElement('div', { className: 'side-card', style: { ...sideCardStyle(), width: SIDE_W, padding: '10px 16px 16px', display: 'flex', flexDirection: 'column', gap: 12 } },
+    React.createElement('div', { style: { display: 'flex', justifyContent: 'flex-end', marginBottom: -8 } },
+      React.createElement('button', { onClick: onClose, title: 'Close', 'aria-label': 'Close', style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted, padding: 0, lineHeight: 1 } }, '✕')),
+    React.createElement(KanjiInfoCard, { char }),
+    React.createElement('div', null,
+      React.createElement('div', { style:{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, marginBottom:8 } },
+        React.createElement('div', { style:{ fontSize:12, color:C.muted, textTransform:'uppercase', letterSpacing:1 } },
+          `Words with ${char} (${words.length + zhList.length})`),
+        both && React.createElement('div', { style:{ display:'flex', gap:8 } },
+          [['ja', '日'], ['zh', '中']].map(([k, label]) => {
+            const on = lang === k;
+            return React.createElement('button', { key:k, onClick:()=>setWordsLang(on ? 'all' : k),
+              title: k === 'ja' ? 'Japanese words only' : 'Chinese words only',
+              style:{ background: on ? C.accent : C.card, color: on ? bestText(C.accent) : C.muted,
+                border:`1px solid ${on ? C.accent : C.line}`, borderRadius:6, padding:'5px 10px', fontSize:12,
+                fontWeight: on ? 600 : 400, cursor:'pointer' } }, label);
+          }))
+      ),
+      React.createElement('div', { style:{ display:'flex', flexDirection:'column', gap:6 } },
+        shown.map(w => React.createElement('div', { key:w.id,
+          style:{ display:'flex', alignItems:'center', gap:12, background:C.card,
+            borderRadius:8, padding:'10px 14px', border:`1px solid ${C.line}` }},
+          React.createElement('div', { style:{ fontSize:22, fontWeight:700, color:C.ink, minWidth:44 } },
+            React.createElement(TappableKanji, { text:w.word, onTapKanji })),
+          React.createElement('div', { onClick:()=>onEditWord && onEditWord(w),
+            title:'Tap to edit',
+            style:{ flex:1, minWidth:0, cursor:onEditWord?'pointer':'default' } },
+            React.createElement('div', { style:{ fontSize:12, color:C.muted } },
+              React.createElement(WordReading, { item:w })),
+            React.createElement('div', { style:{ fontSize:13, color:C.ink, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } }, (w.meanings||[])[0])
+          )
+        ))
+      )
+    )
   );
 }
 
@@ -9725,6 +9866,14 @@ function App() {
   // The 中 / 日 tag on a word: open the same word's entry in the other list, the way tapping
   // it in that list would.
   const [pairSheet, setPairSheet] = useState(null);
+  // Wide layout (laptop): the Words tab's sheets open beside the list, one per language,
+  // and the Dictionary's kanji open as cards beside the grid (see wordsTier).
+  const viewW = useViewW();
+  const wTier = mode === 'words' ? wordsTier(viewW, wideRead) : 0;
+  const dictWide = mode === 'kanji' && wideRead && sideFine() && viewW >= 900;
+  const [wSheet, setWSheet] = useState({ ja: null, zh: null });        // the open word's id, per language
+  const [wSide, setWSide] = useState({ ja: 'left', zh: 'right' });    // where each language's card goes
+  const [zhWordsSearch, setZhWordsSearch] = useState('');             // (both lists showing: each has its own search)
   // Going back: close what is open on top...
   useBack(!!wordPopup, () => setWordPopup(null));
   useBack(!!kanjiPopup, () => setKanjiPopup(null));
@@ -9759,7 +9908,7 @@ function App() {
         if (!target) { const e = _cedictEntry(item.viaOf); if (e) setZhTap(e); return; }
       }
       else { const e = zhEquivalentOf(item.word); target = e && zhWords.find(x => x.word === e.simp); }
-      if (target) setPairSheet(target);
+      if (target) { if (wTier) setWSheet(o => ({ ...o, [target.lang === 'zh' ? 'zh' : 'ja']: target.id })); else setPairSheet(target); }
     });
   };
   // The pair underline needs both dictionaries: draw the texts again once they are in.
@@ -10143,22 +10292,55 @@ function App() {
       onMarkMastered:()=>{ markMastered(editWordTarget.id); setEditWordTarget(null); advanceDeck(); },
       onTapWord:setWordPopup, library,
       onOpenText:(textId)=>{ setEditWordTarget(null); setReadOpenId(textId); setReadView('item'); setReadTab('texts'); setMode('read'); } }),
-    React.createElement('div', { className:'app-main', style:{ maxWidth:(wideRead && mode==='read') ? 900 : 420, margin:'0 auto', padding:20, minHeight:'calc(100vh - 60px)', transition:'max-width .15s' } },
+    React.createElement('div', { className:'app-main', style:{ maxWidth:(wTier || dictWide) ? 'none' : (wideRead && mode==='read') ? 900 : 420, margin:'0 auto', padding:20, minHeight:'calc(100vh - 60px)', transition:'max-width .15s' } },
       mode==='study' && (deckEmpty
         ? React.createElement('div', { style:{ textAlign:'center', color:C.muted, padding:'40px 20px' } }, 'No active words. Add some in the Words tab.')
         : React.createElement(StudyMode, { items: reviewItem ? [reviewItem] : deck, progress, idx: reviewItem ? 0 : Math.min(deckIdx, deck.length-1), onAdvance:advanceDeck, onAnswer:handleAnswer, onCurrentWord:(id)=>{currentWordRef.current=id;}, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onEditWord:setEditWordTarget, furigana, onToggleFurigana:toggleFurigana, showStrokes, onToggleStrokes:toggleStrokes, showSentence, onToggleSentence:toggleSentence, studyTypes, pickRef:studyPickRef, isReview: !!reviewItem, onAddToStudying:()=>addToStudying(reviewItem.id), onContinueReview:continueReview })),
-      mode==='words' && React.createElement(React.Fragment, null,
-        React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 14 } },
+      mode==='words' && (() => {
+        const langSwitch = React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 14 } },
           [['ja', '日本語'], ['zh', '中文']].map(([k, label]) =>
             React.createElement('button', { key: k, onClick: () => setWordsTabLang(k),
               style: { flex: 1, padding: '9px', borderRadius: 8, fontWeight: 600, fontSize: 14, cursor: 'pointer',
                 border: `2px solid ${wordsTabLang===k?C.accent:C.line}`, background: wordsTabLang===k?C.accent:C.card, color: wordsTabLang===k?'white':C.ink } }, label))
-        ),
+        );
         // One Words screen for both languages; the switch only changes which list it shows.
-        React.createElement(WordsMode, wordsTabLang === 'zh'
+        const listProps = (k) => k === 'zh'
           ? { key:'zh', lang:'zh', items:zhWords, progress, onRemove:removeZhWord, onAdd:addZhWord, onEdit:editZhWord, onOpenDict:openDictionaryFor, inUserDict, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:zhWordsFilter, setFilter:setZhWordsFilter, eqOnly:zhWordsEq, setEqOnly:setZhWordsEq, onOpenPair:openPair, library, onOpenText:openSavedText }
-          : { key:'ja', items, progress, onRemove:handleRemove, onAdd:handleAddPaired, onEdit:handleEdit, onMerge:handleMerge, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:wordsFilter, setFilter:setWordsFilter, eqOnly:wordsEq, setEqOnly:setWordsEq, onOpenPair:openPair, library, onOpenText:openSavedText })
-      ),
+          : { key:'ja', items, progress, onRemove:handleRemove, onAdd:handleAddPaired, onEdit:handleEdit, onMerge:handleMerge, onResetWord:resetWord, onMarkMastered:markMastered, activeIds:activeIds||[], onAddToActive:addToActive, onRemoveFromActive:removeFromActive, onAddAllToActive:addAllToActive, onEmptyActive:emptyActive, masteryTarget, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onReshuffle:reshuffle, sortMode:wordsSortMode, setSortMode:setWordsSortMode, sortDir:wordsSortDir, setSortDir:setWordsSortDir, activeSortNonce:wordsSortNonce, setActiveSortNonce:setWordsSortNonce, search:wordsSearch, setSearch:setWordsSearch, filter:wordsFilter, setFilter:setWordsFilter, eqOnly:wordsEq, setEqOnly:setWordsEq, onOpenPair:openPair, library, onOpenText:openSavedText };
+        if (!wTier) return React.createElement(React.Fragment, null, langSwitch, React.createElement(WordsMode, listProps(wordsTabLang)));
+        // Wide layout: the sheets are cards at the side; with room for it, both lists show.
+        const live = { ja: (items || []).find(x => x.id === wSheet.ja) || null, zh: (zhWords || []).find(x => x.id === wSheet.zh) || null };
+        const openK = ['ja', 'zh'].filter(k => live[k]);
+        const Wc = wTier === 2 ? WORDS_TWO : WORDS_ONE;
+        const bothFit = viewW >= Wc + 40 + 2 * (SIDE_W + SIDE_GAP);
+        // (Room at one side only: both cards share it, the Japanese one on top.)
+        const eff = {}; openK.forEach(k => { eff[k] = bothFit ? wSide[k] : wSide[openK[0]]; });
+        const sheet = (k) => {
+          const zh = k === 'zh', it = live[k], close = () => setWSheet(o => ({ ...o, [k]: null }));
+          return { key: k + '-' + it.id, node: React.createElement(AddWordForm, { key: 'side-' + it.id, editItem: it,
+            panel: React.createElement(SideGrip, { side: eff[k], onSide: (sd) => setWSide(o => bothFit ? { ...o, [k]: sd } : { ja: sd, zh: sd }) }),
+            onAdd:(w)=>(zh ? editZhWord : handleEdit)(it.id, w), onClose: close,
+            progress, masteryTarget, onTapWord:setWordPopup, onOpenDict:openDictionaryFor, inUserDict,
+            onRemove:()=>{ (zh ? removeZhWord : handleRemove)(it.id); close(); },
+            onResetWord:()=>{ resetWord(it.id); close(); },
+            onMarkMastered:()=>{ markMastered(it.id); close(); },
+            library, onOpenText: openSavedText }) };
+        };
+        const col = (sd) => ((bothFit && openK.length) || openK.some(k => eff[k] === sd))
+          ? React.createElement(SideColumn, { key: 'side-' + sd, cards: openK.filter(k => eff[k] === sd).map(sheet) }) : null;
+        const list = (k, extra) => React.createElement(WordsMode, { ...listProps(k), ...extra, onOpenSheet: (it) => setWSheet(o => ({ ...o, [k]: it.id })) });
+        const heading = (label) => React.createElement('div', { style: { padding: '9px', borderRadius: 8, fontWeight: 600, fontSize: 14, textAlign: 'center', marginBottom: 14,
+          border: `2px solid ${C.accent}`, background: C.accent, color: 'white' } }, label);
+        return React.createElement('div', { style: { display: 'flex', justifyContent: 'center', alignItems: 'flex-start', gap: SIDE_GAP } },
+          col('left'),
+          React.createElement('div', { className: 'side-main', style: { width: Wc, flexShrink: 0, minWidth: 0 } },
+            wTier === 2
+              ? React.createElement('div', { style: { display: 'flex', gap: 16, alignItems: 'flex-start' } },
+                  React.createElement('div', { style: { flex: 1, minWidth: 0 } }, heading('日本語'), list('ja')),
+                  React.createElement('div', { style: { flex: 1, minWidth: 0 } }, heading('中文'), list('zh', { search: zhWordsSearch, setSearch: setZhWordsSearch })))
+              : React.createElement(React.Fragment, null, langSwitch, list(wordsTabLang))),
+          col('right'));
+      })(),
       mode==='read' && (() => {
         if (readTab === 'books') return React.createElement(BooksMode, { onStudyFromText: studyFromText,
           readerProps: { onTapWord:setWordPopup, onOpenDict:openDictionaryFor, inUserDict, baseSize:readSize, hideFurigana, hidePinyin, wideRead } });
@@ -10172,7 +10354,7 @@ function App() {
         view:readView, setView:setReadView, openId:readOpenId, setOpenId:setReadOpenId,
         topicFilter:readTopicFilter, setTopicFilter:setReadTopicFilter }));
       })(),
-      mode==='kanji' && React.createElement(KanjiMode, { items, zhWords, onEditWord:setEditWordTarget, onPopupKanji:setKanjiPopup, search:dictSearch, setSearch:setDictSearch, returnTo:dictReturnRef.current, onReturn:returnFromDictionary, openKanjiChar:dictOpenKanji, onOpenKanjiDone:()=>setDictOpenKanji(null) })
+      mode==='kanji' && React.createElement(KanjiMode, { wide: dictWide, viewW, items, zhWords, onEditWord:setEditWordTarget, onPopupKanji:setKanjiPopup, search:dictSearch, setSearch:setDictSearch, returnTo:dictReturnRef.current, onReturn:returnFromDictionary, openKanjiChar:dictOpenKanji, onOpenKanjiDone:()=>setDictOpenKanji(null) })
     ),
     (mode==='words' || mode==='read' || mode==='kanji') && React.createElement(BackToTop, null)
   );
