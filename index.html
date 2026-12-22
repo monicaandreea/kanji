@@ -497,8 +497,37 @@ function deriveTone(accentHex, base, tone) {
   }
   return t;
 }
+// Contrast and Prism: your colour with a second one. Contrast takes the opposite colour
+// (evened out to a middle brightness and strength, so it shows for any pick); Prism turns a
+// third of the way round the colour wheel. The second colour takes the header, the outlined
+// button, the pinyin and labels in pop-ups, the marked word and the small accents (studying,
+// active words, links); filled buttons, the tiles and the page stay in your colour.
+function deriveDuo(accentHex, base, tone) {
+  const t = deriveTheme(accentHex, base, 'vibrant');
+  const rgb = hexToRgb(accentHex) || hexToRgb('#6b4a8f'), { h, s, l } = rgbToHsl(rgb);
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  // A colourless pick has no opposite: its partner is a clearly lighter or darker grey.
+  const grey = s < 8;
+  const h2 = tone === 'contrast' ? (h + 180) % 360 : (h + 120) % 360;
+  const pick2 = grey ? hslToHex(h, 0, l > 50 ? l - 30 : l + 30)
+    : tone === 'contrast' ? hslToHex(h2, clamp(s, 35, 70), clamp(l, 38, 62)) : hslToHex(h2, clamp(s, 30, 90), clamp(l, 32, 70));
+  const t2 = deriveTheme(pick2, base, 'vibrant');
+  const g = rgbToHsl(hexToRgb(t.gold)), s2 = grey ? 0 : Math.max(g.s, 35);
+  // Readable as small text and thin lines on the cards: a yellow or green needs to be darker
+  // than a red or blue of the same lightness, so the lightness is moved until it shows.
+  const lum = (hex) => { const c = hexToRgb(hex), f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const shown = (H, S, L) => { let x = L; const step = base === 'light' ? -2 : 2; for (let i = 0; i < 40 && ratio(hslToHex(H, S, x), t.card) < 3.2 && x > 6 && x < 94; i++) x += step; return hslToHex(H, S, x); };
+  const second = grey ? shown(h, 0, base === 'light' ? 38 : 74) : shown(h2, s2, g.l);
+  return { ...t,
+    header: base === 'black' ? (grey ? hslToHex(h, 0, 14) : hslToHex(h2, clamp(s, 30, 60), 11)) : t2.header,
+    gold: second,
+    accent2: (() => { const a = rgbToHsl(hexToRgb(t2.accent)); return shown(a.h, a.s, a.l); })(), labelC: second,
+    labelJ: grey ? t.muted : shown(h, Math.max(g.s, 35), g.l) };
+}
 function deriveTheme(accentHex, base, tone) {
   if (tone === 'pastel' || tone === 'goth') return deriveTone(accentHex, base, tone);
+  if (tone === 'contrast' || tone === 'prism') return deriveDuo(accentHex, base, tone);
   const rgb = hexToRgb(accentHex) || hexToRgb('#6b4a8f');
   const { h, s, l } = rgbToHsl(rgb);
   const goldH = (h + 30) % 360;
@@ -680,13 +709,13 @@ function loadTheme() {
 }
 function loadCustomAccent() { return localStorage.getItem(CUSTOM_ACCENT_KEY) || "#6b4a8f"; }
 function loadCustomBase() { const b = localStorage.getItem(CUSTOM_BASE_KEY); return (b === "light" || b === "black") ? b : "dark"; }
-function loadCustomTone() { const t = localStorage.getItem(CUSTOM_TONE_KEY); return (t === "pastel" || t === "goth") ? t : "vibrant"; }
+function loadCustomTone() { const t = localStorage.getItem(CUSTOM_TONE_KEY); return (t === "pastel" || t === "goth" || t === "contrast" || t === "prism") ? t : "vibrant"; }
 let _toneNow = 'vibrant';                     // the tone of the colours now on screen
 function paletteFor(name) {
   _toneNow = name === "custom" ? loadCustomTone() : 'vibrant';
-  if (name === "dark") return DARK;
-  if (name === "custom") return deriveTheme(loadCustomAccent(), loadCustomBase(), _toneNow);
-  return LIGHT;
+  // (Three colours only the two-colour tones set apart: elsewhere they are the usual ones.)
+  const p = name === "dark" ? DARK : name === "custom" ? deriveTheme(loadCustomAccent(), loadCustomBase(), _toneNow) : LIGHT;
+  return { accent2: p.accent, labelC: p.accent, labelJ: p.gold, ...p };
 }
 function hexLight(hex) { const r = hexToRgb(hex); return r ? rgbToHsl(r).l : 50; }
 // C is a live object; its properties are swapped when the theme changes.
@@ -2266,7 +2295,7 @@ function WordChinese({ word, meanings, stacked, tappable }) {
   const zh = useChinese(word, meanings);
   if (!zh || (!zh.same && !zh.pivot.length)) return null;
   return React.createElement('div', { style: { marginBottom: 12 } },
-    React.createElement('div', { style: { fontSize: 11, color: C.accent, letterSpacing: 1, marginBottom: 7 } }, 'CHINESE'),
+    React.createElement('div', { style: { fontSize: 11, color: C.labelC, letterSpacing: 1, marginBottom: 7 } }, 'CHINESE'),
     React.createElement(ChineseCard, { zh, stacked, tappable })
   );
 }
@@ -3029,7 +3058,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
         if (!hasMore && !hasZh) return null;
         return React.createElement(Collapsible, { key: 'more', title: 'More info' },
           hasZh && React.createElement('div', { style: { marginBottom: 12 } },
-            React.createElement('div', { style: { fontSize: 10, color: C.accent, letterSpacing: 0.5, fontWeight: 600, marginBottom: 6 } }, 'CHINESE'),
+            React.createElement('div', { style: { fontSize: 10, color: C.labelC, letterSpacing: 0.5, fontWeight: 600, marginBottom: 6 } }, 'CHINESE'),
             React.createElement(ChineseCard, { zh, stacked: true, tappable: true }),
             hasMore && React.createElement('div', { style: { height: 1, background: C.line, margin: '13px 0' } })
           ),
@@ -3106,7 +3135,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
           { key: 'next', icon: 'next', title: 'Next word', onClick: () => token.strip.step(1) }] },
         stripZh
           ? React.createElement(React.Fragment, null,
-              React.createElement('div', { style: { fontSize: 11, color: C.accent, letterSpacing: 1, marginBottom: 6 } }, 'CHINESE'),
+              React.createElement('div', { style: { fontSize: 11, color: C.labelC, letterSpacing: 1, marginBottom: 6 } }, 'CHINESE'),
               hasZh ? React.createElement(ChineseCard, { zh, stacked: true, tappable: true })
                 : React.createElement('div', { style: { fontSize: 14, color: C.muted, fontStyle: 'italic' } }, 'No Chinese entry found.'))
           : React.createElement(React.Fragment, null,
@@ -3376,7 +3405,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
           React.createElement('div', { style: { fontSize: 12, color: C.ink, marginTop: 1, lineHeight: 1.4 } }, c.meanings.join(c.kanji ? ', ' : '; '))))));
     const pad = { padding: '11px 13px' };
     return React.createElement('div', { style: { marginBottom: 12 } },
-      React.createElement('div', { style: { fontSize: 11, color: C.gold, letterSpacing: 1, marginBottom: 7 } }, 'JAPANESE'),
+      React.createElement('div', { style: { fontSize: 11, color: C.labelJ, letterSpacing: 1, marginBottom: 7 } }, 'JAPANESE'),
       React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, overflow: 'hidden' } },
         (wholeEl || charsEl) && React.createElement('div', { style: { display: 'flex' } },
           wholeEl && React.createElement('div', { style: { flex: 1, minWidth: 0, ...pad } }, wholeEl),
@@ -3386,7 +3415,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
   }
   return React.createElement('div', { style: divider ? { marginTop: 14, paddingTop: 12, borderTop: `1px solid ${C.line}` } : { marginBottom: 12 } },
     jp.whole && React.createElement('div', { style: { marginBottom: jp.chars ? 12 : 0 } },
-      React.createElement('div', { style: { fontSize: 11, color: C.gold, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE'),
+      React.createElement('div', { style: { fontSize: 11, color: C.labelJ, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE'),
       React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
         // The same word in Japanese: tappable like a Japanese word anywhere else (opens its usual screen).
         React.createElement('span', onTapJa
@@ -3400,9 +3429,9 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
       React.createElement('div', { style: { fontSize: 14, color: C.ink, marginTop: 2, lineHeight: 1.5 } }, jp.whole.meanings.join('; ')),
       foundEl({ marginTop: 10 })
     ),
-    (!jp.whole && !jp.chars && found.length) && React.createElement('div', { style: { fontSize: 11, color: C.gold, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE'),
+    (!jp.whole && !jp.chars && found.length) && React.createElement('div', { style: { fontSize: 11, color: C.labelJ, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE'),
     jp.chars && React.createElement('div', null,
-      React.createElement('div', { style: { fontSize: 11, color: C.gold, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE (by character)'),
+      React.createElement('div', { style: { fontSize: 11, color: C.labelJ, letterSpacing: 1, marginBottom: 4 } }, 'JAPANESE (by character)'),
       React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
         jp.chars.map((c, i) => React.createElement('div', { key: i },
           React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
@@ -3468,7 +3497,7 @@ function ZhSplitPicker({ near, onClose, onSaved }) {
             i === 0 && React.createElement('span', { style: { fontSize: 11, color: C.muted, flexShrink: 0 } }, 'current')),
           o.map((w, k) => { const e = _cedictEntry(w);
             return React.createElement('div', { key: k, style: { fontSize: 12, color: C.muted, lineHeight: 1.5 } },
-              React.createElement('span', { lang: 'zh-Hans', style: { color: C.accent } }, w + (e && e.pinyin ? ' ' + e.pinyin : '')),
+              React.createElement('span', { lang: 'zh-Hans', style: { color: C.labelC } }, w + (e && e.pinyin ? ' ' + e.pinyin : '')),
               '  ' + (e && e.defs && e.defs.length ? e.defs.slice(0, 3).join('; ') : 'no dictionary entry')); })))),
       options.length === 1 && React.createElement('div', { style: { fontSize: 13, color: C.muted, marginTop: 10 } }, 'There is no other way to split this into dictionary words.'),
       React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 14 } },
@@ -3532,12 +3561,12 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
     })();
   };
   // The parts of the popup (see WordPopup: a bottom panel on a wide screen in a book).
-  const zhLabelEl = (top) => React.createElement('div', { style: { fontSize: 11, color: C.accent, letterSpacing: 1, marginTop: top, marginBottom: 4 } }, 'CHINESE');
+  const zhLabelEl = (top) => React.createElement('div', { style: { fontSize: 11, color: C.labelC, letterSpacing: 1, marginTop: top, marginBottom: 4 } }, 'CHINESE');
   const zhDefsEl = (entry.readings && entry.readings.length)
         // Every meaning of every reading. Each reading gets its pinyin only when there are several.
         ? entry.readings.map((r, k) => React.createElement('div', { key: k,
             style: k ? { borderTop: `1px solid ${C.line}`, marginTop: 8, paddingTop: 8 } : null },
-            entry.readings.length > 1 && React.createElement('div', { style: { fontSize: 14, color: C.accent, fontWeight: 600, marginBottom: 2 } }, r[0]),
+            entry.readings.length > 1 && React.createElement('div', { style: { fontSize: 14, color: C.labelC, fontWeight: 600, marginBottom: 2 } }, r[0]),
             React.createElement('div', { style: { fontSize: 15, color: C.ink, lineHeight: 1.6 } }, (r[1] || []).join('; '))))
         : (entry.defs && entry.defs.length)
         ? React.createElement('div', { style: { fontSize: 15, color: C.ink, lineHeight: 1.6 } }, entry.defs.join('; '))
@@ -3558,7 +3587,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
       })();
   const zhTitleEl = React.createElement('div', null,
     React.createElement(TappableKanji, { text: entry.simp, onTapKanji: openChar, style: { fontSize: 30, fontWeight: 700, color: C.ink } }),
-    React.createElement('span', { style: { fontSize: 16, color: C.accent, fontWeight: 600, marginLeft: 10 } }, entry.pinyin),
+    React.createElement('span', { style: { fontSize: 16, color: C.labelC, fontWeight: 600, marginLeft: 10 } }, entry.pinyin),
     showTrad && React.createElement('span', { style: { fontSize: 13, color: C.muted, marginLeft: 10 } }, `trad. ${entry.trad}`));
   const zhCloseEl = React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕');
   // Choosing how a word and its neighbours are cut (a word tapped in a book or a saved text,
@@ -4646,11 +4675,14 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
   const isCustom = theme === 'custom';
   const themePill = (title, opts, cur, pick) => React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10 } },
     React.createElement('div', { style: { fontSize: 12, color: C.muted, minWidth: 36, textAlign: 'right' } }, title),
-    React.createElement('div', { style: { display: 'inline-flex', borderRadius: 999, overflow: 'hidden', border: `1px solid ${C.line}` } },
-      opts.map(([v, label]) => { const on = isCustom && cur === v;
-        return React.createElement('button', { key: v, onClick: () => pick(v),
-          style: { padding: '5px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: on ? 600 : 400,
-            background: on ? C.accent : 'transparent', color: on ? bestText(C.accent) : C.muted } }, label); })));
+    // (More than four choices: a second pill under the first, so the row fits a phone.)
+    React.createElement('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 } },
+      (opts.length > 4 ? [opts.slice(0, 3), opts.slice(3)] : [opts]).map((row, ri) =>
+        React.createElement('div', { key: ri, style: { display: 'inline-flex', borderRadius: 999, overflow: 'hidden', border: `1px solid ${C.line}` } },
+          row.map(([v, label]) => { const on = isCustom && cur === v;
+            return React.createElement('button', { key: v, onClick: () => pick(v),
+              style: { padding: '5px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: on ? 600 : 400,
+                background: on ? C.accent : 'transparent', color: on ? bestText(C.accent) : C.muted } }, label); })))));
   const themeSelector = React.createElement('div', { style: { marginBottom: 28 } },
     React.createElement('div', { style: { fontSize: 14, fontWeight: 600, color: C.ink, marginBottom: 10 } }, 'Appearance'),
     React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14 } },
@@ -4702,7 +4734,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
       ),
       React.createElement('div', { style: { borderTop: `1px solid ${C.line}`, paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
         themePill('Mode', [['light','Light'], ['dark','Dark'], ['black','Blackout']], customBase, (v) => onSetCustomColors(isCustom ? null : accentDraft, v)),
-        themePill('Tone', [['vibrant','Vibrant'], ['pastel','Pastel'], ['goth','Goth']], customTone, (v) => onSetCustomColors(isCustom ? null : accentDraft, null, v)))
+        themePill('Tone', [['vibrant','Vibrant'], ['pastel','Pastel'], ['goth','Goth'], ['contrast','Contrast'], ['prism','Prism']], customTone, (v) => onSetCustomColors(isCustom ? null : accentDraft, null, v)))
     )
   );
 
@@ -5255,7 +5287,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
       </div>
       <div style={{ display:'flex', gap:10 }}>
         <button onClick={()=>setShowAdd(true)} style={{ ...btn(C.accent,'white') }}>+ Add word</button>
-        <button onClick={()=>setShowAddList(true)} style={{ ...btn(C.card,C.accent), border:`2px solid ${C.accent}` }}>+ Add list</button>
+        <button onClick={()=>setShowAddList(true)} style={{ ...btn(C.card,C.accent2), border:`2px solid ${C.accent2}` }}>+ Add list</button>
       </div>
 
       {/* Search bar */}
@@ -6125,7 +6157,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     goalX.current = null;
     if (curWord.current && curWord.current !== el) curWord.current.classList.remove('tw-cur');
     curWord.current = el; el.classList.add('tw-cur');
-    document.body.style.setProperty('--tw-cur', C.accent);
+    document.body.style.setProperty('--tw-cur', C.accent2);
   };
   const wideBoxRef = React.useRef(null); wideBoxRef.current = wideBox;
   // The chapter's own reader (not the notes list, not a reader inside a pop-up) is the one
