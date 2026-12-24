@@ -590,7 +590,22 @@ function deriveMid(accentHex, base, tone) {
     // In reading text: mastered words as dark as the top bar; words in your list (studied or
     // not) a vivid light tone, so they stand apart from the normal writing.
     t.wordMastered = t.header;
-    t.wordDeck = read(C2(gh, 100, 76), 3); t.wordInList = t.wordDeck;
+    // Words in your list (studied or not) keep the normal writing colour and get the list
+    // row's tint behind them.
+    t.wordDeck = t.ink; t.wordInList = t.ink;
+    // Word pop-up, word strip, note and ? panels: the main button colour. (One step off in
+    // blue, which cannot be seen, so the rules below can tell a panel from a button.)
+    { const a = hexToRgb(t.accent), hx = (v) => ('0' + v.toString(16)).slice(-2);
+      t.panel = '#' + hx(a.r) + hx(a.g) + hx(a.b < 255 ? a.b + 1 : a.b - 1);
+      const R = (hex) => { const c = hexToRgb(hex); return 'rgb(' + c.r + ', ' + c.g + ', ' + c.b + ')'; };
+      const P = '[style*="' + R(t.panel) + '"]';
+      t.themeCss = '.tw-l{background:' + t.softGold + ';border-radius:4px}'
+        // a main button inside a panel would vanish: it takes the card colour there
+        + P + ' [style*="background: ' + R(t.accent) + '"]{background:' + t.card + ' !important;border-color:' + t.line + ' !important}'
+        + P + ' [style*="background: ' + R(t.card) + '"] [style*="background: ' + R(t.accent) + '"]{background:' + t.accent + ' !important;border-color:' + t.accent + ' !important}'
+        // softer dividers and outline on the darker background
+        + P + '[style*="' + R(t.line) + '"],' + P + ' [style*="' + R(t.line) + '"]{border-color:' + t.card + ' !important}'
+        + P + ' [style*="background: ' + R(t.card) + '"][style*="' + R(t.line) + '"]{border-color:' + t.line + ' !important}'; }
     { let L = 54; while (L < 70 && ratio(C2(h, d, L), t.softGreen) < 3.2) L += 2; t.masteredTick = C2(h, d, L); }
   } else if (pastel) {
     // Light cards with dark writing on the dusty page (see applySurfaceCss): cards a mid-light
@@ -859,6 +874,7 @@ function paletteFor(name) {
   if (!r.goldText) r.goldText = r.gold;
   if (!r.wordDeck) r.wordDeck = r.gold;
   if (!r.wordInList) r.wordInList = r.muted;   // (in your list, never studied)
+  if (!r.panel) r.panel = r.paper;             // (word pop-up, word strip, note and ? panels)
   if (!r.wordMastered) r.wordMastered = r.correct;
   if (!r.wordMasteredZh) r.wordMasteredZh = q.wordMastered || r.correctZh;
   return r;
@@ -870,9 +886,10 @@ function paletteFor(name) {
 function applySurfaceCss() {
   try {
     let el = document.getElementById('surface-ink');
-    if (!C.surfaceCss) { if (el) el.remove(); return; }
+    const css = (C.surfaceCss || '') + (C.themeCss || '');
+    if (!css) { if (el) el.remove(); return; }
     if (!el) { el = document.createElement('style'); el.id = 'surface-ink'; document.head.appendChild(el); }
-    if (el.textContent !== C.surfaceCss) el.textContent = C.surfaceCss;
+    if (el.textContent !== css) el.textContent = css;
   } catch (e) {}
 }
 function hexLight(hex) { const r = hexToRgb(hex); return r ? rgbToHsl(r).l : 50; }
@@ -2994,13 +3011,13 @@ function WordStrip({ buttons, onClose, children, extra }) {
     adjust && React.createElement('button', { onClick: done, onPointerUp: done, className: 'wstrip-done',
       style: { ...btn(C.accent, 'white'), flex: 'unset', position: 'fixed', left: '50%', top: doneY, transform: 'translate(-50%, -50%)', zIndex: 60, padding: '10px 28px' } }, 'Done'),
     React.createElement('div', { className: 'wstrip wstrip-bar', onPointerDown: adjust ? moveStart('bar') : undefined,
-      style: { ...barPos, height: STRIP_BAR_H, display: 'flex', background: C.paper, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, ...outline, ...moving('bar') } },
+      style: { ...barPos, height: STRIP_BAR_H, display: 'flex', background: C.panel, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, ...outline, ...moving('bar') } },
       buttons.map(b => React.createElement('button', { key: b.key, onClick: (b.disabled || adjust) ? undefined : b.onClick, disabled: !!b.disabled, title: b.title, 'aria-label': b.title,
         style: { flex: 1, minWidth: 0, border: 'none', background: 'none', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17, fontWeight: 600, lineHeight: 1,
           color: b.tint || (b.on ? C.accentText : C.ink), opacity: (b.disabled && !b.on) ? 0.3 : 1, cursor: b.disabled ? 'default' : 'pointer', pointerEvents: adjust ? 'none' : undefined } },
         b.icon ? React.createElement(StripIcon, { name: b.icon }) : b.label))),
     React.createElement('div', { className: 'wstrip wstrip-area', onPointerDown: adjust ? moveStart('area') : undefined,
-      style: { ...areaPos, height: place.h, background: C.paper, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, display: 'flex', flexDirection: 'column', ...outline, ...moving('area') } },
+      style: { ...areaPos, height: place.h, background: C.panel, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, display: 'flex', flexDirection: 'column', ...outline, ...moving('area') } },
       // Adjust mode: the edge facing the text is the handle that changes the height.
       adjust && React.createElement('div', { className: 'wstrip-size', onPointerDown: sizeStart, title: 'Drag to change the height',
         style: { position: 'absolute', left: 0, right: 0, height: 22, ...edge, display: 'flex', alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'ns-resize', zIndex: 1 } },
@@ -3016,7 +3033,7 @@ function WordStrip({ buttons, onClose, children, extra }) {
 // A card opened from inside the strip (a character): the usual pop-up, over the page.
 const stripModal = (onClose, backLabel, body) => React.createElement('div', { onClick: onClose,
   style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
-  React.createElement('div', { onClick: e => e.stopPropagation(), style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto' } },
+  React.createElement('div', { onClick: e => e.stopPropagation(), style: { background: C.panel, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto' } },
     React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
       React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', color: C.goldText, cursor: 'pointer', fontSize: 13, padding: 0 } }, `← back to ${backLabel}`),
       React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')),
@@ -3316,7 +3333,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : docked ? dockOuter('word') : {}) }},
     React.createElement('div', { ref: panelRef,
       onClick: e => e.stopPropagation(),
-      style: { background: C.paper, borderRadius: 14, padding: 22, width: '100%', maxWidth: 360,
+      style: { background: C.panel, borderRadius: 14, padding: 22, width: '100%', maxWidth: 360,
         maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : docked ? dockBox('word') : {}) }},
       (wide || docked) && React.createElement(DockHandle, { who: 'word' }),
       kanjiView
@@ -3404,7 +3421,7 @@ function TappableSentence({ sentence, onTapWord, furigana = true, statusMap }) {
       // text when furigana is toggled off. This reserves the vertical space so
       // the sentence doesn't shift/reflow when toggling furigana on and off.
       return React.createElement('span', {
-        key: i, className: tokenStatus(t, _wordStatusAll) === 'mastered' ? 'tw tw-m' : 'tw',
+        key: i, className: (tokenStatus(t, _wordStatusAll) === 'mastered' ? 'tw tw-m' : 'tw') + ((st === 'inlist' || st === 'studying') ? ' tw-l' : ''),
         onClick: () => onTapWord(t),
         style: { cursor: 'pointer', borderBottom: `1px dotted ${(jaIsShared(t.basic) || jaIsShared(t.surface)) ? pairUnderline() : C.gold}`, paddingBottom: 1,
           ...(stColor ? { color: stColor } : {}) }
@@ -3457,7 +3474,7 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
       // Distinct colour from Japanese (gold) so the two scripts read apart.
       // Optional status colour (in-list / studying / mastered), as for Japanese words.
       const st = _zhStatusMap ? _zhStatusMap[s.text] : null;
-      const twCls = (_zhStatusAll && _zhStatusAll[s.text] === 'mastered') ? 'tw tw-m' : 'tw';
+      const twCls = ((_zhStatusAll && _zhStatusAll[s.text] === 'mastered') ? 'tw tw-m' : 'tw') + ((st === 'inlist' || st === 'studying') ? ' tw-l' : '');
       const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${zhIsShared(s.text) ? pairUnderline() : zhUnderline()}`, paddingBottom: 1, ...(st ? { color: st === 'mastered' ? C.wordMasteredZh : C[STATUS_COLOR_KEY[st]] } : {}) };
       // In saved texts, show the word's pinyin above it as a ruby (tone marks from
       // CC-CEDICT). Visibility is governed by CSS, exactly like Japanese furigana.
@@ -3796,7 +3813,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, ...(wide ? widePanelOuter : docked ? dockOuter('word') : {}) } },
     React.createElement('div', { ref: panelRef,
       onClick: e => e.stopPropagation(),
-      style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : docked ? dockBox('word') : {}) } },
+      style: { background: C.panel, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto', ...(wide ? widePanelBox(wide) : docked ? dockBox('word') : {}) } },
       (wide || docked) && React.createElement(DockHandle, { who: 'word' }),
       charView ? React.createElement(React.Fragment, null,
         React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
@@ -8155,7 +8172,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     if (bottom) return React.createElement('div', { className: 'wp-wide',
       style: { position: 'fixed', inset: 0, zIndex: 295, ...widePanelOuter } },
       React.createElement('div', { ref: helpRef, className: 'helppanel',
-        style: { background: C.paper, padding: '14px 20px 16px', ...widePanelBox(helpWide), maxHeight: '52vh', display: 'flex', flexDirection: 'column' } },
+        style: { background: C.panel, padding: '14px 20px 16px', ...widePanelBox(helpWide), maxHeight: '52vh', display: 'flex', flexDirection: 'column' } },
         React.createElement(DockHandle, { who: 'help' }),
         React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, marginBottom: help.text ? 8 : 10 } },
           paraEl(true), doneEl({ flexShrink: 0, marginRight: 4 }),
@@ -8169,7 +8186,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 295, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain',
         ...(side ? dockOuter('help') : {}) } },
       React.createElement('div', { onClick: e => e.stopPropagation(), ref: helpRef,
-        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 440, maxHeight: '76vh', boxSizing: 'border-box', display: 'flex', flexDirection: 'column',
+        style: { background: C.panel, borderRadius: 14, padding: 18, width: '100%', maxWidth: 440, maxHeight: '76vh', boxSizing: 'border-box', display: 'flex', flexDirection: 'column',
           ...(side ? dockBox('help') : {}) } },
         side && React.createElement(DockHandle, { who: 'help' }),
         paraEl(false), bodyEl, stateEls,
@@ -8191,7 +8208,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       // (In the wide view a word panel can stay open beside the text: the dark layer covers it too.)
       style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: (_chapWide && _chapWide()) ? 345 : 330, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '48px 20px 20px', overscrollBehavior: 'contain' } },
       React.createElement('div', { onClick: e => e.stopPropagation(),
-        style: { background: C.paper, borderRadius: 14, padding: 18, width: '100%', maxWidth: 380, maxHeight: '50vh', overflowY: 'auto', overscrollBehavior: 'contain' } },
+        style: { background: C.panel, borderRadius: 14, padding: 18, width: '100%', maxWidth: 380, maxHeight: '50vh', overflowY: 'auto', overscrollBehavior: 'contain' } },
         React.createElement('div', { lang: book.lang === 'zh' ? 'zh-Hans' : 'ja',
           style: { fontSize: 13, lineHeight: 1.6, color: C.muted, maxHeight: 63, overflow: 'hidden', marginBottom: 10 } },
           ((paras && paras[noteEdit.i]) || '').replace(/^zh>\s?/, '')),
