@@ -894,8 +894,9 @@ const CUSTOM_GROUPS = [
     ['panel', 'Pop-ups and panels', 'word pop-up, strip, notes'], ['paper', 'Sheets', 'word sheet, Settings, dialogs']]],
   ['Buttons', [['accent', 'Main buttons', '日本語, Add word, Add to my words']]],
   ['Writing', [['ink', 'Normal text'], ['muted', 'Small text', 'translations, readings'], ['accentText', 'Highlights', 'pinyin, labels, outlines']]],
-  ['Words when reading', [['wordDeck', 'In my list'], ['wordMastered', 'Mastered'], ['wordPick', 'Picked word', 'behind the word while its pop-up is open']]],
-  ['Words tab rows', [['softGold', 'In my list'], ['softGreen', 'Mastered']]],
+  // (In my list / Mastered: the word's colour in reading text, and its row on the Words tab.)
+  ['Words', [['wordDeck', 'In my list', 'in texts, and its row on Words'], ['wordMastered', 'Mastered', 'in texts, and its row on Words'], ['wordPick', 'Picked word', 'behind the word while its pop-up is open']]],
+  ['Right and wrong', [['correct', 'Correct', 'ticks, mastered count, right answers'], ['wrong', 'Wrong', 'wrong answers']]],
 ];
 const isHex6 = (h) => typeof h === 'string' && /^#[0-9a-f]{6}$/i.test(h);
 function customCombo(name) { return name === 'custom' ? loadCustomBase() + '|' + loadCustomTone() : (name === 'dark' ? 'dark' : 'light'); }
@@ -928,9 +929,14 @@ function customShown(t, key) {
   }
   return themeHex(t, t[key]);
 }
-function applyCustomColors(r, ov) {
+function applyCustomColors(r, ov0) {
+  // A word colour you pick is also its row's colour on the Words tab.
+  const ov = { ...ov0 }; delete ov.softGold; delete ov.softGreen;
+  if (isHex6(ov.wordDeck)) ov.softGold = ov.wordDeck;
+  if (isHex6(ov.wordMastered)) ov.softGreen = ov.wordMastered;
   const t = { ...r }, has = (k) => isHex6(ov[k]);
-  ['page', 'header', 'card', 'panel', 'paper', 'muted', 'softGold'].forEach(k => { if (has(k)) t[k] = ov[k]; });
+  let css = '';
+  ['page', 'header', 'card', 'panel', 'paper', 'muted', 'softGold', 'wrong'].forEach(k => { if (has(k)) t[k] = ov[k]; });
   // (Where words in your list sit on a plain card, they follow the card you picked.)
   if (has('card') && !has('softGold') && r.softGold === r.card) t.softGold = ov.card;
   if (has('accent')) { if (!r.duo && r.accent2 === r.accent) t.accent2 = ov.accent; t.accent = ov.accent; }
@@ -939,7 +945,20 @@ function applyCustomColors(r, ov) {
   if (has('wordDeck')) { t.wordDeck = ov.wordDeck; t.wordInList = ov.wordDeck; }
   if (has('wordMastered')) { t.wordMastered = ov.wordMastered; t.wordMasteredZh = ov.wordMastered; }
   if (has('softGreen')) { if (r.softGreenZh === r.softGreen) t.softGreenZh = ov.softGreen; t.softGreen = ov.softGreen; }
-  if (has('wordPick')) t.themeCss = (r.themeCss || '') + 'body.wp-open .tw-cur{background:' + ov.wordPick + ' !important}';
+  // (Correct: the marks that were simply "the correct colour" follow it.)
+  if (has('correct')) { ['correctZh', 'masteredLine', 'masteredLineZh', 'masteredTick', 'masteredTickZh'].forEach(k => { if (r[k] === r.correct) t[k] = ov.correct; }); t.correct = ov.correct; }
+  if (has('wordPick')) css += 'body.wp-open .tw-cur{background:' + ov.wordPick + ' !important}';
+  // A row in a colour picked for the word itself: if the usual writing would not read on it,
+  // everything written in that row goes plain dark or plain light.
+  const lum = (hex) => { const c = hexToRgb(hex); if (!c) return 0.5; const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+  const con = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const inkHex = themeHex(t, has('ink') ? ov.ink : r.ink);
+  ['softGold', 'softGreen'].forEach(k => {
+    if (!has(k) || con(inkHex, ov[k]) >= 3) return;
+    const c = hexToRgb(ov[k]), sel = 'div[title="View word"][style*="rgb(' + c.r + ', ' + c.g + ', ' + c.b + ')"]';
+    css += sel + ',' + sel + ' *{color:' + (lum(ov[k]) > 0.3 ? '#1b1420' : '#ffffff') + ' !important}';
+  });
+  if (css) t.themeCss = (r.themeCss || '') + css;
   // Pastel on Hazy / Dusty: writing follows the surface it is on, so a surface you picked
   // needs its own rule (light writing on a dark pick, dark writing on a light one).
   if (r.surfaceCss) {
