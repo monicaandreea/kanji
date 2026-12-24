@@ -580,15 +580,50 @@ function deriveMid(accentHex, base, tone) {
     t.correct = t.accentText;
     t.gold = read(C2(gh, Math.min(s * 0.7, 55), 44), 3);
     t.wrong = read(C2(ch, d, 40), 2.6);
-    t.softGreen = C2(h, Math.min(s * 0.7, 50), 19); t.softGreenBright = C2(h, Math.min(s * 0.7, 50), 24); t.softRed = C2(ch, Math.min(s * 0.7, 50), 19);
+    // Mastered words: deeper than the cards, with a near-black outline and a dimmer tick.
+    t.softGreen = C2(h, Math.min(s * 0.7, 50), 14); t.softGreenBright = C2(h, Math.min(s * 0.7, 50), 20); t.softRed = C2(ch, Math.min(s * 0.7, 50), 19);
+    t.masteredLine = C2(h, Math.min(s * 0.7, 50), 7); t.masteredTick = C2(h, d, 54);
+    // Words in your list: a dark tint, a dark outline and a dark tick box.
+    { let L = 25; while (L > 16 && ratio(C2(gh, Math.min(s * 0.6, 45), L), t.card) < 1.25) L -= 1; t.softGold = C2(gh, Math.min(s * 0.6, 45), L); }
+    t.deckLine = C2(gh, Math.min(s * 0.7, 55), 13); t.deckBox = t.deckLine; t.deckTick = C2(gh, 40, 72);
+    { let L = 54; while (L < 70 && ratio(C2(h, d, L), t.softGreen) < 3.2) L += 2; t.masteredTick = C2(h, d, L); }
   } else if (pastel) {
+    // Light cards with dark writing on the dusty page (see applySurfaceCss): cards a mid-light
+    // tint, sheets a touch darker; text, translations and small labels dark on them, and light
+    // where they sit straight on the page. Words in your list are a pastel-filled row; mastered
+    // words the same idea a step deeper.
     relit('header', hz ? 15 : 16, hz ? 62 : 12);
+    const page = t.paper, lightInk = t.ink, lightMuted = t.muted, cs = sat(24, 6, 36);
+    t.page = page;
+    const darkInk = C2(h, 35, 8);
+    let cl = 52; while (cl < 66 && ratio(darkInk, hslToHex(h, cs, cl)) < 4.6) cl += 1;   // (blues and purples are darker at the same step)
+    t.card = hslToHex(h, cs, cl); t.paper = hslToHex(h, cs, cl - 3); t.paperDark = hslToHex(h, cs, cl - 6);
+    t.line = hslToHex(h, sat(24, 10, 38), cl - 14);
+    const darkMuted = C2(h, 24, 13);
+    // darkened from where it starts until it reads on a card
+    const dim = (hex, need) => { const c = hexToRgb(hex), x = rgbToHsl(c); let L = x.l;
+      for (let i = 0; i < 40 && L > 6 && ratio(hslToHex(x.h, x.s, L), t.card) < need; i++) L -= 2;
+      return hslToHex(x.h, x.s, L); };
+    const p2 = Math.min(s, 55);
     t.accent = C2(h, Math.min(s, 58), 80);
-    t.accentText = read(C2(h, Math.min(s, 55), 82), 3.2);
-    t.correct = read(C2(h, Math.min(s, 55), 84), 3.2);
-    t.gold = read(C2(gh, 50, 82), 3.2);
-    t.wrong = read(t.wrong, 2.6);
-    t.softGreen = under(C2(h, 30, hz ? 44 : 42)); t.softGreenBright = under(C2(h, 30, hz ? 50 : 48)); t.softRed = under(C2(ch, 30, hz ? 42 : 40));
+    const aDark = dim(C2(h, p2, 26), 3.4), aLight = C2(h, p2, 82), gDark = dim(C2(gh, 50, 26), 3.4), gLight = C2(gh, 50, 82);
+    t.gold = gDark; t.correct = aDark; t.wrong = dim(C2(ch, 45, 30), 3);
+    t.softGreen = C2(h, 54, 72); t.softGreenBright = C2(h, 54, 78); t.softRed = C2(ch, 50, 74);
+    t.masteredLine = C2(h, 50, 54); t.masteredTick = C2(h, 45, 26);
+    t.softGold = C2(gh, 58, 84); t.deckLine = C2(gh, 55, 70); t.deckBox = C2(gh, 50, 62); t.deckTick = C2(gh, 35, 14);
+    // mastered always reads as the deeper of the two
+    { let L = 72; while (L > 58 && ratio(t.softGold, C2(h, 54, L)) < 1.3) L -= 1; t.softGreen = C2(h, 54, L); t.softGreenBright = C2(h, 54, L + 6); t.masteredLine = C2(h, 50, L - 18); }
+    t.inkRaw = darkInk;
+    const rgbS = (hex) => { const c = hexToRgb(hex); return 'rgb(' + c.r + ', ' + c.g + ', ' + c.b + ')'; };
+    const sel = (list) => list.map(hex => '[style*="' + rgbS(hex) + '"]').join(',');
+    const vars = (ink, muted, a, g) => '--t-ink:' + ink + ';--t-muted:' + muted + ';--t-accent:' + a + ';--t-gold:' + g + ';';
+    t.surfaceCss = ':root{' + vars(lightInk, lightMuted, aLight, gLight) + '}'
+      + sel([t.card, t.paper, t.paperDark, t.softGreen, t.softGreenBright, t.softRed, t.softGold]) + '{' + vars(darkInk, darkMuted, aDark, gDark) + '}'
+      + sel([page, t.header]) + '{' + vars(lightInk, lightMuted, aLight, gLight) + '}'
+      // furigana and the hint inside empty boxes follow the surface they are on as well
+      + 'ruby rt{color:var(--t-muted)}input::placeholder,textarea::placeholder{color:var(--t-muted);opacity:.75}';
+    t.ink = 'var(--t-ink)'; t.muted = 'var(--t-muted)';
+    t.accentText = 'var(--t-accent)'; t.labelC = 'var(--t-accent)'; t.accent2Text = 'var(--t-accent)'; t.labelJ = 'var(--t-gold)';
   } else {
     // vibrant, and the main colour of Contrast and Prism
     if (duo) relit('header', hz ? 15 : 16, hz ? 62 : 12); else t.header = C2(h, hz ? 70 : 34, 17);
@@ -803,20 +838,41 @@ function paletteFor(name) {
   const q = { accentText: p.accent, ...p };
   // (accent2 / accent2Text: the same pair for the second colour of Contrast and Prism; in the
   // other tones they are simply the main colour again.)
-  return { accent2: q.accent, accent2Text: q.accent2 || q.accentText, labelC: q.accentText, labelJ: p.gold, correctZh: p.correct, softGreenZh: p.softGreen, duo: false, ...q };
+  // (page: what is painted behind everything; the same as the sheets' colour except in
+  // Pastel on Hazy / Dusty. softGold, deckLine, deckBox, deckTick: a word that is in your
+  // list (row tint, outline, tick box). masteredLine, masteredTick: a mastered word's.)
+  const r = { accent2: q.accent, accent2Text: q.accent2 || q.accentText, labelC: q.accentText, labelJ: p.gold, correctZh: p.correct, softGreenZh: p.softGreen, duo: false,
+    page: p.paper, inkRaw: p.ink, softGold: p.card, deckLine: p.gold, deckBox: p.gold, deckTick: 'white', masteredLine: p.correct, masteredTick: p.correct, ...q };
+  if (!q.masteredLineZh) r.masteredLineZh = (q.masteredLine && !q.duo) ? q.masteredLine : r.correctZh;
+  if (!q.masteredTickZh) r.masteredTickZh = (q.masteredTick && !q.duo) ? q.masteredTick : r.correctZh;
+  return r;
+}
+// Pastel on Hazy / Dusty has light cards on a dark page, so the same text colour cannot
+// serve both. There, the text colours are CSS variables: light by default (text straight on
+// the page), and dark inside anything painted in one of the light surface colours. The rule
+// matches the colour in an element's own inline style, so nothing else had to change.
+function applySurfaceCss() {
+  try {
+    let el = document.getElementById('surface-ink');
+    if (!C.surfaceCss) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement('style'); el.id = 'surface-ink'; document.head.appendChild(el); }
+    if (el.textContent !== C.surfaceCss) el.textContent = C.surfaceCss;
+  } catch (e) {}
 }
 function hexLight(hex) { const r = hexToRgb(hex); return r ? rgbToHsl(r).l : 50; }
 // C is a live object; its properties are swapped when the theme changes.
 const C = { ...paletteFor(loadTheme()) };
+applySurfaceCss();
 function applyTheme(name) {
   const src = paletteFor(name);
   Object.keys(C).forEach(k => delete C[k]);
   Object.keys(src).forEach(k => { C[k] = src[k]; });
   localStorage.setItem(THEME_KEY, name);
-  document.body.style.background = C.paper;
+  applySurfaceCss();
+  document.body.style.background = C.page;
   // Furigana and pinyin follow the theme (the same colour as translation text).
   try { document.documentElement.style.setProperty('--reading-color', C.muted); } catch (e) {}
-  try { document.documentElement.style.setProperty('--sb-thumb', C.accentText); document.documentElement.style.setProperty('--sb-track', C.paper); } catch (e) {}
+  try { document.documentElement.style.setProperty('--sb-thumb', C.accentText); document.documentElement.style.setProperty('--sb-track', C.page); } catch (e) {}
   // Update the mobile status-bar / address-bar tint to match the header.
   try {
     let meta = document.querySelector('meta[name="theme-color"]');
@@ -3784,14 +3840,14 @@ function DrawCanvas({ clearTrigger }) {
     const pos = getPos(e, canvas); lastPos.current = pos;
     const ctx = canvas.getContext('2d');
     ctx.beginPath(); ctx.arc(pos.x, pos.y, 2, 0, Math.PI*2);
-    ctx.fillStyle = C.ink; ctx.fill();
+    ctx.fillStyle = C.inkRaw; ctx.fill();
   };
   const draw = e => {
     e.preventDefault(); if (!drawing.current) return;
     const canvas = canvasRef.current; const ctx = canvas.getContext('2d');
     const pos = getPos(e, canvas);
     ctx.beginPath(); ctx.moveTo(lastPos.current.x, lastPos.current.y);
-    ctx.lineTo(pos.x, pos.y); ctx.strokeStyle = C.ink;
+    ctx.lineTo(pos.x, pos.y); ctx.strokeStyle = C.inkRaw;
     ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.stroke(); lastPos.current = pos;
   };
@@ -5211,6 +5267,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
   const A = isZh ? C.accent2 : C.accent, A2 = isZh ? C.accentText : C.accent2Text;
   const AT = isZh ? C.accent2Text : C.accentText;   // the same colour where it is text, not a fill
   const MC = isZh ? C.correctZh : C.correct, MS = isZh ? C.softGreenZh : C.softGreen;   // mastered: by language
+  const ML = isZh ? C.masteredLineZh : C.masteredLine, MT = isZh ? C.masteredTickZh : C.masteredTick;
   // 中 (on the Japanese list) / 日 (on the Chinese list): only the words that are also a word
   // in the other language, written with the same characters, whatever they mean there.
   const [eqReady, setEqReady] = useState(0);
@@ -5375,12 +5432,14 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
       <div style={{ display:'flex', gap:8 }}>
         {[['Total','all',items.length,A,AT],['Studying','studied',studied,C.gold],['Mastered','mastered',mastered,MC],['New','new',unseen,C.muted]].map(([l,key,v,c,ct])=>{
           const on = filter===key;
+          // (Pastel on Hazy / Dusty: the fills are light, so their label is worked out from the fill.)
+          const fill = (C.surfaceCss && key === 'new') ? C.paperDark : c, onFill = C.surfaceCss ? bestText(fill) : 'white';
           return React.createElement('button', { key:l, onClick:()=>setFilter(on && key!=='all' ? 'all' : key),
             style:{ flex:1, textAlign:'center', padding:'12px 4px', cursor:'pointer',
-              background: on ? c : C.card, borderRadius:8,
-              border:`2px solid ${on ? c : C.line}` }},
-            React.createElement('div', { style:{ fontSize:22, fontWeight:700, color: on ? 'white' : (ct || c) } }, v),
-            React.createElement('div', { style:{ fontSize:10, color: on ? 'white' : C.muted } }, l)
+              background: on ? fill : C.card, borderRadius:8,
+              border:`2px solid ${on ? fill : C.line}` }},
+            React.createElement('div', { style:{ fontSize:22, fontWeight:700, color: on ? onFill : (ct || c) } }, v),
+            React.createElement('div', { style:{ fontSize:10, color: on ? onFill : C.muted } }, l)
           );
         })}
       </div>
@@ -5490,9 +5549,9 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
             onClick:()=> onOpenSheet ? onOpenSheet(item) : setEditing(item),   // (wide layout: its card beside the list)
             title:'View word',
             style:{ display:'flex', alignItems:'center', gap:10, cursor:'pointer',
-              background: isMastered ? MS : C.card,
+              background: isMastered ? MS : (inActive ? C.softGold : C.card),
               borderRadius:8, padding:'10px 12px',
-              border:`1px solid ${inActive ? C.gold : (isMastered ? MC : C.line)}` }},
+              border:`1px solid ${inActive ? C.deckLine : (isMastered ? ML : C.line)}` }},
             React.createElement('div', { style:{ fontSize:22, fontWeight:700, color:C.ink, lineHeight:1.25,
               wordBreak:'break-all', maxWidth:'45%', flexShrink:0 } },
               React.createElement(TappableKanji, { text:item.word, onTapKanji })),
@@ -5522,12 +5581,12 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
             isMastered
               ? React.createElement('div', { title:'Mastered (reset to add back to active set)',
                   style:{ width:26, height:26, flexShrink:0, display:'flex', alignItems:'center',
-                    justifyContent:'center', color:MC, fontSize:14 } }, '✓')
+                    justifyContent:'center', color:MT, fontSize:14 } }, '✓')
               : React.createElement('button', {
                   onClick:(e)=>{ e.stopPropagation(); inActive ? onRemoveFromActive(item.id) : onAddToActive(item.id); },
                   title: inActive ? 'In active set (tap to remove)' : 'Add to active set',
-                  style:{ background: inActive ? C.gold : 'none', border:`1px solid ${inActive ? C.gold : C.line}`,
-                    color: inActive ? 'white' : C.muted, cursor:'pointer', fontSize:14,
+                  style:{ background: inActive ? C.deckBox : 'none', border:`1px solid ${inActive ? C.deckBox : C.line}`,
+                    color: inActive ? C.deckTick : C.muted, cursor:'pointer', fontSize:14,
                     width:26, height:26, borderRadius:6, flexShrink:0, lineHeight:1,
                     display:'flex', alignItems:'center', justifyContent:'center', padding:0 }
                 }, inActive ? '✓' : '+')
@@ -9532,7 +9591,7 @@ function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search
               const on = lang === k;
               return React.createElement('button', { key:k, onClick:()=>setWordsLang(on ? 'all' : k),
                 title: k === 'ja' ? 'Japanese words only' : 'Chinese words only',
-                style:{ background: on ? (k === 'zh' ? C.accent2 : C.accent) : C.card, color: on ? bestText(k === 'zh' ? C.accent2 : C.accentText) : (C.duo && k === 'zh' ? C.accent2Text : C.muted),
+                style:{ background: on ? (k === 'zh' ? C.accent2 : C.accent) : C.card, color: on ? bestText(k === 'zh' ? C.accent2 : C.accent) : (C.duo && k === 'zh' ? C.accent2Text : C.muted),
                   border:`1px solid ${(on || (C.duo && k === 'zh')) ? (k === 'zh' ? C.accent2 : C.accentText) : C.line}`, borderRadius:6, padding:'5px 10px', fontSize:12,
                   fontWeight: on ? 600 : 400, cursor:'pointer' } }, label);
             }))
@@ -9627,7 +9686,7 @@ function KanjiSideCard({ char, kanjiMap, zhKanjiMap, cedReady, onEditWord, onTap
             const on = lang === k;
             return React.createElement('button', { key:k, onClick:()=>setWordsLang(on ? 'all' : k),
               title: k === 'ja' ? 'Japanese words only' : 'Chinese words only',
-              style:{ background: on ? (k === 'zh' ? C.accent2 : C.accent) : C.card, color: on ? bestText(k === 'zh' ? C.accent2 : C.accentText) : (C.duo && k === 'zh' ? C.accent2Text : C.muted),
+              style:{ background: on ? (k === 'zh' ? C.accent2 : C.accent) : C.card, color: on ? bestText(k === 'zh' ? C.accent2 : C.accent) : (C.duo && k === 'zh' ? C.accent2Text : C.muted),
                 border:`1px solid ${(on || (C.duo && k === 'zh')) ? (k === 'zh' ? C.accent2 : C.accentText) : C.line}`, borderRadius:6, padding:'5px 10px', fontSize:12,
                 fontWeight: on ? 600 : 400, cursor:'pointer' } }, label);
           }))
@@ -10678,10 +10737,10 @@ function App() {
 
   if (!ready) return React.createElement('div', {
     style:{ display:'flex', alignItems:'center', justifyContent:'center',
-      height:'100vh', background:C.paper, color:C.muted, fontSize:14 }}, 'Loading…');
+      height:'100vh', background:C.page, color:C.muted, fontSize:14 }}, 'Loading…');
 
   if (showAccount) return React.createElement('div', {
-    style:{ minHeight:'100vh', background:C.paper, paddingTop:20 }},
+    style:{ minHeight:'100vh', background:C.page, paddingTop:20 }},
     React.createElement(ConfirmHost),
     React.createElement(AccountScreen, { onClose:()=>setShowAccount(false),
       onReset: items ? resetProgress : null, onLogout: items ? logout : null,
@@ -10703,7 +10762,7 @@ function App() {
       firstRun: !items }));
 
   if (!items) return React.createElement('div', {
-    style:{ minHeight:'100vh', background:C.paper, display:'flex', alignItems:'center' }},
+    style:{ minHeight:'100vh', background:C.page, display:'flex', alignItems:'center' }},
     React.createElement(ConfirmHost),
     React.createElement(ImportScreen, { onImport:handleImport, onAccount:()=>setShowAccount(true), onStartFresh:startFresh }));
 
@@ -10761,7 +10820,7 @@ function App() {
   const masteredCount = items.filter(it => wordMastered(progress[it.id], masteryTarget)).length;
   const allMastered = masteredCount === items.length && items.length > 0;
 
-  return React.createElement('div', { style:{ minHeight:'100vh', background:C.paper } },
+  return React.createElement('div', { style:{ minHeight:'100vh', background:C.page } },
     React.createElement(ConfirmHost),
     welcomeId && React.createElement('div', {
       style:{ position:'fixed', inset:0, background:'rgba(0,0,0,0.45)', zIndex:400,
@@ -10845,7 +10904,7 @@ function App() {
           [['ja', '日本語'], ['zh', '中文']].map(([k, label]) =>
             React.createElement('button', { key: k, onClick: () => setWordsTabLang(k),
               style: { flex: 1, padding: '9px', borderRadius: 8, fontWeight: 600, fontSize: 14, cursor: 'pointer',
-                border: `2px solid ${wordsTabLang===k?(k==='zh'?C.accent2:C.accent):C.line}`, background: wordsTabLang===k?(k==='zh'?C.accent2:C.accent):C.card, color: wordsTabLang===k?'white':C.ink } }, label))
+                border: `2px solid ${wordsTabLang===k?(k==='zh'?C.accent2:C.accent):C.line}`, background: wordsTabLang===k?(k==='zh'?C.accent2:C.accent):C.card, color: wordsTabLang===k?(C.surfaceCss ? bestText(k==='zh'?C.accent2:C.accent) : 'white'):C.ink } }, label))
         );
         // One Words screen for both languages; the switch only changes which list it shows.
         const listProps = (k) => k === 'zh'
@@ -10874,7 +10933,7 @@ function App() {
           ? React.createElement(SideColumn, { key: 'side-' + sd, cards: openK.filter(k => eff[k] === sd).map(sheet) }) : null;
         const list = (k, extra) => React.createElement(WordsMode, { ...listProps(k), ...extra, onOpenSheet: (it) => setWSheet(o => ({ ...o, [k]: it.id })) });
         const heading = (label, col) => React.createElement('div', { style: { padding: '9px', borderRadius: 8, fontWeight: 600, fontSize: 14, textAlign: 'center', marginBottom: 14,
-          border: `2px solid ${col || C.accent}`, background: col || C.accent, color: 'white' } }, label);
+          border: `2px solid ${col || C.accent}`, background: col || C.accent, color: C.surfaceCss ? bestText(col || C.accent) : 'white' } }, label);
         return React.createElement('div', { style: { display: 'flex', justifyContent: 'center', alignItems: 'flex-start', gap: SIDE_GAP } },
           col('left'),
           React.createElement('div', { className: 'side-main', style: { width: Wc, flexShrink: 0, minWidth: 0 } },
@@ -10935,7 +10994,7 @@ function SplitShell() {
   const src = (n) => location.pathname + '?pane=' + n;
   const frame = (n, style) => React.createElement('iframe', { key: n, src: src(n), title: n === 1 ? 'Main pane' : 'Side pane',
     style: { border: 'none', height: '100%', display: 'block', minWidth: 0, ...style } });
-  return React.createElement('div', { ref: boxRef, style: { position: 'fixed', inset: 0, display: 'flex', background: C.paper } },
+  return React.createElement('div', { ref: boxRef, style: { position: 'fixed', inset: 0, display: 'flex', background: C.page } },
     frame(1, { flex: 1 }),
     React.createElement('div', { onPointerDown: (e) => { e.preventDefault(); setDrag(true); }, title: 'Drag to resize',
       style: { width: 7, flex: 'none', cursor: 'col-resize', background: drag ? C.accentText : C.line, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
