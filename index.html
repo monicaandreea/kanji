@@ -4910,6 +4910,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
     theme, onSetTheme, customAccent, customBase, customTone, onSetCustomColors, onCustomChanged, onLoadSaved, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, wordStrip, onToggleWordStrip, hideFurigana, onToggleHideFurigana, hidePinyin, onToggleHidePinyin, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
   const [userId, setUserIdState] = React.useState(getUserId());
   const [input, setInput] = React.useState('');
+  const [custOpen, setCustOpen] = React.useState(false);   // Customise colours: rows shown
   const [copied, setCopied] = React.useState(false);
   const [sizeInput, setSizeInput] = React.useState(String(sessionSize || 10));
   const [masteryInput, setMasteryInput] = React.useState(String(masteryTarget || 5));
@@ -4967,11 +4968,11 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
   const savedList = savedLoad(), savedNow = savedActive();
   const saveTheme = () => { const id = 't' + Date.now().toString(36); savedStore([...savedLoad(), { id, ...savedSnapshot() }]); try { localStorage.setItem(SAVED_ACTIVE_KEY, id); } catch (e) {} onCustomChanged(); };
   const deleteSaved = (id) => { savedStore(savedLoad().filter(x => x.id !== id)); if (savedActive() === id) savedLeave(); onCustomChanged(); };
-  const starIn = (hex) => React.createElement('svg', { width: 15, height: 15, viewBox: '0 0 24 24', 'aria-hidden': true, style: { display: 'block' } },
-    React.createElement('path', { d: 'M12 2.5l2.9 6.2 6.6.8-4.9 4.6 1.3 6.6L12 17.4l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z', fill: bestText(hex) }));
+  const starSvg = (hex) => React.createElement('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': true, style: { display: 'block' } },
+    React.createElement('path', { d: 'M12 1.9l3 6.3 6.8.9-5 4.7 1.3 6.8-6.1-3.4-6.1 3.4 1.3-6.8-5-4.7 6.8-.9z', fill: bestText(hex) }));
+  // (Placed over the whole circle and centred there, not left to the button's own layout.)
+  const starIn = (hex) => React.createElement('span', { style: { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' } }, starSvg(hex));
   const custOn = customOn(), custBase = paletteFor(theme), custNow = customAll()[customCombo(theme)] || {};
-  const MODE_NAME = { light: 'Light', dusty: 'Dusty', hazy: 'Hazy', dark: 'Dark', black: 'Blackout' }, TONE_NAME = { vibrant: 'Vibrant', pastel: 'Pastel', goth: 'Goth', contrast: 'Contrast', prism: 'Prism' };
-  const custFor = isCustom ? (MODE_NAME[customBase] || customBase) + ' + ' + (TONE_NAME[customTone] || customTone) : 'the original theme';
   const custRow = ([key, name, sub], i) => {
     const set = custNow[key], shown = set || customShown(custBase, key);
     return React.createElement('div', { key, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` } },
@@ -4989,21 +4990,25 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
           boxSizing: 'border-box', color: C.ink, background: C.paper, flexShrink: 0 } }));
   };
   const customBlock = React.createElement('div', { style: { borderTop: `1px solid ${C.line}`, marginTop: 12, paddingTop: 4 } },
-    React.createElement('button', { onClick: () => { try { localStorage.setItem(CUSTOM_ON_KEY, custOn ? 'off' : 'on'); } catch (e) {} onCustomChanged(); },
-      style: { display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', width: '100%', padding: '10px 0', cursor: 'pointer', border: 'none', background: 'none' } },
-      React.createElement('span', { style: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 1.35 } },
-        React.createElement('span', { style: { fontWeight: 600, color: C.ink } }, 'Customise colours'),
-        React.createElement('span', { style: { fontWeight: 400, fontSize: 12, color: C.muted } }, ' : for ' + custFor)),
-      React.createElement('span', { style: { flexShrink: 0, width: 34, height: 20, borderRadius: 999,
-        background: custOn ? C.accentText : C.line, position: 'relative', transition: 'background .15s' } },
+    React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0' } },
+      // The name opens and closes the rows (once the switch is on); the switch turns your colours on and off.
+      React.createElement('button', { onClick: () => { if (custOn) setCustOpen(o => !o); },
+        style: { flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, textAlign: 'left', padding: 0, cursor: custOn ? 'pointer' : 'default', border: 'none', background: 'none',
+          fontSize: 14, lineHeight: 1.35, fontWeight: 600, color: C.ink } },
+        'Customise colours',
+        custOn && React.createElement('span', { 'aria-hidden': true, style: { fontSize: 11, color: C.muted } }, custOpen ? '▾' : '▸')),
+      React.createElement('button', { onClick: () => { try { localStorage.setItem(CUSTOM_ON_KEY, custOn ? 'off' : 'on'); } catch (e) {} if (!custOn) setCustOpen(true); onCustomChanged(); },
+        'aria-label': 'Customise colours', 'aria-pressed': custOn,
+        style: { flexShrink: 0, width: 34, height: 20, borderRadius: 999, border: 'none', padding: 0, cursor: 'pointer',
+          background: custOn ? C.accentText : C.line, position: 'relative', transition: 'background .15s' } },
         React.createElement('span', { style: { position: 'absolute', top: 2, left: custOn ? 16 : 2,
           width: 16, height: 16, borderRadius: '50%', background: 'white', transition: 'left .15s', boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } }))),
-    custOn && React.createElement('div', null,
+    custOn && custOpen && React.createElement('div', null,
       CUSTOM_GROUPS.map(([title, rows]) => React.createElement('div', { key: title, style: { marginTop: 8 } },
         React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.muted, marginBottom: 2 } }, title),
         rows.map(custRow))),
       Object.keys(custNow).length > 0 && React.createElement('div', { style: { textAlign: 'right', marginTop: 8 } },
-        React.createElement('button', { onClick: () => { askConfirm('Reset all your colours for ' + custFor + '?', { confirmLabel: 'Reset' }).then(ok => { if (ok) { customClear(theme); onCustomChanged(); } }); },
+        React.createElement('button', { onClick: () => { askConfirm('Reset all your custom colours for this mode and tone?', { confirmLabel: 'Reset' }).then(ok => { if (ok) { customClear(theme); onCustomChanged(); } }); },
           style: { background: 'none', border: 'none', color: C.muted, cursor: 'pointer', fontSize: 12, fontWeight: 600, padding: '2px 4px' } }, 'Reset all'))));
   const themeSelector = React.createElement('div', { style: { marginBottom: 28 } },
     React.createElement('div', { style: { fontSize: 14, fontWeight: 600, color: C.ink, marginBottom: 10 } }, 'Appearance'),
@@ -5013,8 +5018,6 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
         React.createElement('div', { style: { display:'flex', gap: 8, flex: 'none' } },
           React.createElement('button', { onClick: () => { savedLeave(); onSetTheme('light'); },
             style: { background:'none', border:'none', color: C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } }, 'Reset'),
-          React.createElement('button', { onClick: saveTheme, title: 'Save this look as a theme',
-            style: { background:'none', border:'none', color: C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } }, 'Save'),
           React.createElement('button', { onClick: () => setEditPalette(e => !e),
             style: { background:'none', border:'none', color: editPalette ? C.accentText : C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } },
             editPalette ? 'Done' : 'Edit'))
@@ -5053,13 +5056,15 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
                     display:'flex', alignItems:'center', justifyContent:'center' } },
                   React.createElement('span', { style:{ color:bestText(sv.accent), fontSize:13, fontWeight:700, lineHeight:1,
                     textShadow:'0 1px 2px rgba(0,0,0,0.3)' } }, '✕')),
-                React.createElement('div', { style: { height: 17, display: 'flex', alignItems: 'center' } }, starIn(C.card)))
+                React.createElement('div', { style: { height: 17, display: 'flex', alignItems: 'center' } }, starSvg(C.card)))
             : React.createElement('button', { key: sv.id, onClick: () => { if (sv.theme === 'custom') setAccentDraft(sv.accent); onLoadSaved(sv); }, title: 'Saved theme',
-                style: { width: 32, height: 32, borderRadius: '50%', background: sv.accent, cursor: 'pointer', padding: 0,
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                style: { position: 'relative', width: 32, height: 32, borderRadius: '50%', background: sv.accent, cursor: 'pointer', padding: 0, boxSizing: 'border-box',
                   border: `2px solid ${savedNow === sv.id ? C.ink : 'transparent'}`, boxShadow: '0 1px 2px rgba(0,0,0,0.2)' } }, starIn(sv.accent))
         )
       ),
+      React.createElement('div', { style: { marginTop: -4, marginBottom: 10 } },
+        React.createElement('button', { onClick: saveTheme, title: 'Save this look as a theme',
+          style: { background:'none', border:'none', color: C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 0' } }, 'Save theme')),
       React.createElement('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 } },
         React.createElement('input', { type: 'color', value: accentDraft,
           onChange: e => { setAccentDraft(e.target.value); onSetCustomColors(e.target.value, customBase); },
@@ -10364,7 +10369,7 @@ function App() {
       else if (k === LIBRARY_KEY) { if (Array.isArray(v)) setLibrary(v); }
       else if (k === HISTORY_KEY) { if (Array.isArray(v)) setHistory(v); }
       else if (k === LIB_OPENED_KEY) { if (v && typeof v === 'object') setLibOpened(prev => mergeOpened(prev, v)); }
-      else if (k === THEME_KEY || k === CUSTOM_ACCENT_KEY || k === CUSTOM_BASE_KEY || k === CUSTOM_TONE_KEY) {
+      else if (k === THEME_KEY || k === CUSTOM_ACCENT_KEY || k === CUSTOM_BASE_KEY || k === CUSTOM_TONE_KEY || k === CUSTOM_ON_KEY || k === CUSTOM_COLORS_KEY || k === SAVED_THEMES_KEY || k === SAVED_ACTIVE_KEY) {
         const t = loadTheme();
         applyTheme(t); setTheme(t); setCustomAccent(loadCustomAccent()); setCustomBase(loadCustomBase()); setCustomTone(loadCustomTone()); setPaneTick(n => n + 1);
       }
