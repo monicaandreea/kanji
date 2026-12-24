@@ -581,11 +581,15 @@ function deriveMid(accentHex, base, tone) {
     t.gold = read(C2(gh, Math.min(s * 0.7, 55), 44), 3);
     t.wrong = read(C2(ch, d, 40), 2.6);
     // Mastered words: deeper than the cards, with a near-black outline and a dimmer tick.
-    t.softGreen = C2(h, Math.min(s * 0.7, 50), 14); t.softGreenBright = C2(h, Math.min(s * 0.7, 50), 20); t.softRed = C2(ch, Math.min(s * 0.7, 50), 19);
-    t.masteredLine = C2(h, Math.min(s * 0.7, 50), 7); t.masteredTick = C2(h, d, 54);
+    // Mastered words: as dark as the bar at the top, with a near-black outline and a dimmer tick.
+    t.softGreen = t.header; t.softGreenBright = C2(h, Math.min(s * 0.7, 50), 16); t.softRed = C2(ch, Math.min(s * 0.7, 50), 19);
+    t.masteredLine = C2(h, Math.min(s * 0.7, 50), 4); t.masteredTick = C2(h, d, 54);
     // Words in your list: a dark tint, a dark outline and a dark tick box.
-    { let L = 25; while (L > 16 && ratio(C2(gh, Math.min(s * 0.6, 45), L), t.card) < 1.25) L -= 1; t.softGold = C2(gh, Math.min(s * 0.6, 45), L); }
-    t.deckLine = C2(gh, Math.min(s * 0.7, 55), 13); t.deckBox = t.deckLine; t.deckTick = C2(gh, 40, 72);
+    { let L = 19; while (L > 14 && ratio(C2(gh, Math.min(s * 0.6, 45), L), t.card) < 1.25) L -= 1; t.softGold = C2(gh, Math.min(s * 0.6, 45), L); }
+    t.deckLine = C2(gh, Math.min(s * 0.7, 55), 10); t.deckBox = t.deckLine; t.deckTick = C2(gh, 40, 72);
+    // In reading text: mastered words as dark as the top bar, words in your list a dimmer gold.
+    t.wordMastered = t.header;
+    { const g = rgbToHsl(hexToRgb(t.gold)); t.wordDeck = hslToHex(g.h, g.s * 0.62, Math.min(g.l + 2, 78)); }
     { let L = 54; while (L < 70 && ratio(C2(h, d, L), t.softGreen) < 3.2) L += 2; t.masteredTick = C2(h, d, L); }
   } else if (pastel) {
     // Light cards with dark writing on the dusty page (see applySurfaceCss): cards a mid-light
@@ -616,14 +620,18 @@ function deriveMid(accentHex, base, tone) {
     t.inkRaw = darkInk;
     const rgbS = (hex) => { const c = hexToRgb(hex); return 'rgb(' + c.r + ', ' + c.g + ', ' + c.b + ')'; };
     const sel = (list) => list.map(hex => '[style*="' + rgbS(hex) + '"]').join(',');
-    const vars = (ink, muted, a, g) => '--t-ink:' + ink + ';--t-muted:' + muted + ';--t-accent:' + a + ';--t-gold:' + g + ';';
-    t.surfaceCss = ':root{' + vars(lightInk, lightMuted, aLight, gLight) + '}'
-      + sel([t.card, t.paper, t.paperDark, t.softGreen, t.softGreenBright, t.softRed, t.softGold]) + '{' + vars(darkInk, darkMuted, aDark, gDark) + '}'
-      + sel([page, t.header]) + '{' + vars(lightInk, lightMuted, aLight, gLight) + '}'
+    // In reading text: words in your list a dark green-ish tone of their own, mastered words pale.
+    const deckDark = dim(C2(gh, 73, 20), 2.4);
+    t.wordMastered = C2(h, 70, hz ? 91 : 89);
+    const vars = (ink, muted, a, g, dk) => '--t-ink:' + ink + ';--t-muted:' + muted + ';--t-accent:' + a + ';--t-gold:' + g + ';--t-deck:' + dk + ';';
+    t.surfaceCss = ':root{' + vars(lightInk, lightMuted, aLight, gLight, gLight) + '}'
+      + sel([t.card, t.paper, t.paperDark, t.softGreen, t.softGreenBright, t.softRed, t.softGold]) + '{' + vars(darkInk, darkMuted, aDark, gDark, deckDark) + '}'
+      + sel([page, t.header]) + '{' + vars(lightInk, lightMuted, aLight, gLight, gLight) + '}'
       // furigana and the hint inside empty boxes follow the surface they are on as well
       + 'ruby rt{color:var(--t-muted)}input::placeholder,textarea::placeholder{color:var(--t-muted);opacity:.75}';
     t.ink = 'var(--t-ink)'; t.muted = 'var(--t-muted)';
     t.accentText = 'var(--t-accent)'; t.labelC = 'var(--t-accent)'; t.accent2Text = 'var(--t-accent)'; t.labelJ = 'var(--t-gold)';
+    t.goldText = 'var(--t-gold)'; t.wordDeck = 'var(--t-deck)';
   } else {
     // vibrant, and the main colour of Contrast and Prism
     if (duo) relit('header', hz ? 15 : 16, hz ? 62 : 12); else t.header = C2(h, hz ? 70 : 34, 17);
@@ -845,6 +853,12 @@ function paletteFor(name) {
     page: p.paper, inkRaw: p.ink, softGold: p.card, deckLine: p.gold, deckBox: p.gold, deckTick: 'white', masteredLine: p.correct, masteredTick: p.correct, ...q };
   if (!q.masteredLineZh) r.masteredLineZh = (q.masteredLine && !q.duo) ? q.masteredLine : r.correctZh;
   if (!q.masteredTickZh) r.masteredTickZh = (q.masteredTick && !q.duo) ? q.masteredTick : r.correctZh;
+  // goldText: the gold used as writing (it can differ from the gold used as a fill).
+  // wordDeck, wordMastered: a word in your list / a mastered word inside reading text.
+  if (!r.goldText) r.goldText = r.gold;
+  if (!r.wordDeck) r.wordDeck = r.gold;
+  if (!r.wordMastered) r.wordMastered = r.correct;
+  if (!r.wordMasteredZh) r.wordMasteredZh = q.wordMastered || r.correctZh;
   return r;
 }
 // Pastel on Hazy / Dusty has light cards on a dark page, so the same text colour cannot
@@ -1088,7 +1102,7 @@ function tokenStatus(tok, statusMap) {
   }
   return null;
 }
-const STATUS_COLOR_KEY = { inlist: 'muted', studying: 'gold', mastered: 'correct' };
+const STATUS_COLOR_KEY = { inlist: 'muted', studying: 'wordDeck', mastered: 'wordMastered' };
 // Module-level holder so TappableSentence can colour words without prop-drilling
 // through every intermediate component. Set by App when the setting is on.
 let _wordStatusMap = null;
@@ -2404,7 +2418,7 @@ function ChineseCard({ zh, stacked, tappable }) {
   const everyday = zh.pivot[0]; // best everyday-word candidate
   const entries = [];
   if (same) entries.push({ e: same, label: everyday ? 'Same characters' : null, color: C.accentText });
-  if (everyday) entries.push({ e: everyday, label: same ? 'Everyday word' : null, color: C.gold });
+  if (everyday) entries.push({ e: everyday, label: same ? 'Everyday word' : null, color: C.goldText });
   if (!entries.length) return null;
   const cardStyle = { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, overflow: 'hidden' };
   const pad = { padding: '11px 13px' };
@@ -3002,7 +3016,7 @@ const stripModal = (onClose, backLabel, body) => React.createElement('div', { on
   style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 340, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
   React.createElement('div', { onClick: e => e.stopPropagation(), style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340, maxHeight: '80vh', overflowY: 'auto' } },
     React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
-      React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 13, padding: 0 } }, `← back to ${backLabel}`),
+      React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', color: C.goldText, cursor: 'pointer', fontSize: 13, padding: 0 } }, `← back to ${backLabel}`),
       React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')),
     body));
 
@@ -3221,7 +3235,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
               info.related.map((r, i) => React.createElement('button', { key: i,
                 onClick: () => { const k = xrefLookupKey(r); if (k) setOverride({ basic: k, surface: k }); },
                 style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6,
-                  padding: '4px 10px', fontSize: 13, color: C.gold, cursor: 'pointer' } }, r))
+                  padding: '4px 10px', fontSize: 13, color: C.goldText, cursor: 'pointer' } }, r))
             )
           ),
           info.antonym && info.antonym.length > 0 && React.createElement('div', null,
@@ -3230,7 +3244,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
               info.antonym.map((r, i) => React.createElement('button', { key: i,
                 onClick: () => { const k = xrefLookupKey(r); if (k) setOverride({ basic: k, surface: k }); },
                 style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6,
-                  padding: '4px 10px', fontSize: 13, color: C.gold, cursor: 'pointer' } }, r))
+                  padding: '4px 10px', fontSize: 13, color: C.goldText, cursor: 'pointer' } }, r))
             )
           )
         );
@@ -3258,12 +3272,12 @@ function WordPopup({ token, onClose, onAdd, existing }) {
   const backEls = [
     override && React.createElement('button', { key: 'ov',
       onClick: () => setOverride(null),
-      style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4 }
+      style: { background: 'none', border: 'none', color: C.goldText, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4 }
     }, `← back to ${token.basic || token.surface}`),
     // Opened from a Chinese word's popup: back to that word.
     (!override && token.onBack) && React.createElement('button', { key: 'bk',
       onClick: token.onBack,
-      style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4, display: 'block' }
+      style: { background: 'none', border: 'none', color: C.goldText, cursor: 'pointer', fontSize: 12, padding: 0, marginBottom: 4, display: 'block' }
     }, `← back to ${token.backLabel || ''}`.trim())
   ];
 
@@ -3308,7 +3322,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
             React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
               React.createElement('button', {
                 onClick: () => setKanjiView(null),
-                style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 13, padding: 0 }
+                style: { background: 'none', border: 'none', color: C.goldText, cursor: 'pointer', fontSize: 13, padding: 0 }
               }, `← back to ${lookup}`),
               React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')
             ),
@@ -3442,7 +3456,7 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
       // Optional status colour (in-list / studying / mastered), as for Japanese words.
       const st = _zhStatusMap ? _zhStatusMap[s.text] : null;
       const twCls = (_zhStatusAll && _zhStatusAll[s.text] === 'mastered') ? 'tw tw-m' : 'tw';
-      const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${zhIsShared(s.text) ? pairUnderline() : zhUnderline()}`, paddingBottom: 1, ...(st ? { color: st === 'mastered' ? C.correctZh : C[STATUS_COLOR_KEY[st]] } : {}) };
+      const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${zhIsShared(s.text) ? pairUnderline() : zhUnderline()}`, paddingBottom: 1, ...(st ? { color: st === 'mastered' ? C.wordMasteredZh : C[STATUS_COLOR_KEY[st]] } : {}) };
       // In saved texts, show the word's pinyin above it as a ruby (tone marks from
       // CC-CEDICT). Visibility is governed by CSS, exactly like Japanese furigana.
       const py = pinyin && entry && entry.pinyin ? (fixes[i] || entry.pinyin) : null;
@@ -3785,7 +3799,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
       charView ? React.createElement(React.Fragment, null,
         React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
           React.createElement('button', { onClick: () => setCharView(null),
-            style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 13, padding: 0 } }, `← back to ${entry.simp}`),
+            style: { background: 'none', border: 'none', color: C.goldText, cursor: 'pointer', fontSize: 13, padding: 0 } }, `← back to ${entry.simp}`),
           React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')),
         React.createElement(KanjiInfoCard, { char: charView }),
         React.createElement(CharWordsList, { char: charView,
@@ -3903,7 +3917,7 @@ function BackToTop({ scrollRef }) {
   return React.createElement('button', { onClick: toTop, title: 'Back to top', 'aria-label': 'Back to top',
     className: 'backtotop',
     style: { position:'fixed', right:18, zIndex:50,
-      border:'none', background:'none', color:C.gold, cursor:'pointer',
+      border:'none', background:'none', color:C.goldText, cursor:'pointer',
       fontSize:38, lineHeight:1, padding:6,
       filter:'drop-shadow(0 1px 3px rgba(0,0,0,0.35))' } }, '★');
 }
@@ -4585,7 +4599,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
       onClick: () => { if (hasProgress) onResetWord(); },
       disabled: !hasProgress,
       style:{ padding:'9px 4px', borderRadius:8, border:`1px solid ${hasProgress?C.gold:C.line}`,
-        background:'transparent', color: hasProgress?C.gold:C.line,
+        background:'transparent', color: hasProgress?C.goldText:C.line,
         cursor: hasProgress?'pointer':'default', fontSize:11, fontWeight:600, lineHeight:1.2 }
     }, 'Reset'),
     React.createElement('button', {
@@ -4734,7 +4748,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
   const sheetIn = (isZh && charView) ? React.createElement(React.Fragment, null,
         React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
           React.createElement('button', { onClick: () => setCharView(null),
-            style: { background: 'none', border: 'none', color: C.gold, cursor: 'pointer', fontSize: 13, padding: 0 } }, `← back to ${(editItem.word || '').trim()}`),
+            style: { background: 'none', border: 'none', color: C.goldText, cursor: 'pointer', fontSize: 13, padding: 0 } }, `← back to ${(editItem.word || '').trim()}`),
           React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')),
         React.createElement(KanjiInfoCard, { char: charView }),
         React.createElement(CharWordsList, { char: charView,
@@ -5013,7 +5027,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
         return React.createElement('div', { style: { ...base, color: C.correct, fontWeight: 600 } }, '\u2713 ' + syncNote.text);
       if (syncNote && syncNote.diff)
         return React.createElement('div', { style: base },
-          syncNote.lines.map((l, i) => React.createElement('div', { key: i, style: { color: C.gold, fontWeight: 600 } }, l)),
+          syncNote.lines.map((l, i) => React.createElement('div', { key: i, style: { color: C.goldText, fontWeight: 600 } }, l)),
           React.createElement('div', { style: { color: C.muted, marginTop: 2 } }, syncNote.hint)
         );
       if (syncNote && syncNote.text)
@@ -5470,7 +5484,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
           onClick={()=>setFilter(f => f==='active' ? 'all' : 'active')}
           style={{ fontSize:12, cursor:'pointer', flexShrink:0, borderRadius:6, padding:'0 9px', height:27, boxSizing:'border-box', display:'inline-flex', alignItems:'center', justifyContent:'center', lineHeight:1,
             background: filter==='active' ? C.gold : 'transparent',
-            color: filter==='active' ? bestText(C.gold) : C.muted,
+            color: filter==='active' ? bestText(C.goldText) : C.muted,
             opacity: filter==='active' ? 1 : 0.7,
             border:`1px dashed ${filter==='active' ? C.gold : C.line}` }}>
           {(activeIds||[]).length}
@@ -5479,7 +5493,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
           onClick={()=>setEqOnly(v => !v)}
           style={{ fontSize:12, cursor:'pointer', flexShrink:0, borderRadius:6, padding:'0 6px', height:27, boxSizing:'border-box', display:'inline-flex', alignItems:'center', justifyContent:'center', lineHeight:1,
             background: eqOnly ? (C.duo ? A2 : C.gold) : 'transparent',
-            color: eqOnly ? bestText(C.duo ? A2 : C.gold) : (C.duo ? A2 : C.muted),
+            color: eqOnly ? bestText(C.duo ? A2 : C.goldText) : (C.duo ? A2 : C.muted),
             opacity: eqOnly ? 1 : (C.duo ? 1 : 0.7),
             border:`1px dashed ${eqOnly ? (C.duo ? A2 : C.gold) : (C.duo ? A2 : C.line)}` }}>
           {isZh ? '日' : '中'}
@@ -6556,7 +6570,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
       React.createElement('div', { onClick: () => setTocOpen(o => !o),
         style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', userSelect: 'none',
           padding: '7px 10px', fontSize: 12, color: C.muted, fontWeight: 600 } },
-        React.createElement('span', { style: { fontSize: 11, color: C.gold } }, '☰'),
+        React.createElement('span', { style: { fontSize: 11, color: C.goldText } }, '☰'),
         React.createElement('span', null, 'Contents'),
         React.createElement('span', { style: { fontSize: 11, color: C.muted, marginLeft: 'auto',
           display: 'inline-block', transform: tocOpen ? 'rotate(90deg)' : 'none', transition: 'transform .15s' } }, '›')
@@ -6620,7 +6634,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
           ? { left: furiFloat.x - 22, top: furiFloat.y - 22, width: 44, height: 44, borderRadius: '50%', boxSizing: 'border-box',
               border: `1px solid ${C.line}`, boxShadow: '0 2px 8px rgba(0,0,0,0.18)' }
           : { left: 0, right: 0, bottom: 0, padding: 13, borderTop: `1px solid ${C.line}` }) } },
-      React.createElement('span', { style: { fontSize: furiFloat ? 17 : 14, color: furiHeld ? C.gold : bestText(barBg) } }, barIcon),
+      React.createElement('span', { style: { fontSize: furiFloat ? 17 : 14, color: furiHeld ? C.goldText : bestText(barBg) } }, barIcon),
       !furiFloat && React.createElement('span', null, 'Hold to show ' + barLabel)
     ),
     zhEntry && React.createElement(ChineseWordPopup, { entry: zhEntry, onClose: () => setZhEntry(null), onOpenDict, inUserDict, wide: wideBox(),
@@ -8424,15 +8438,15 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           (own != null && !always) && React.createElement('button', { key: 'own', onClick: () => toggleOwn(i), title: ownOpen[i] ? 'Hide translation' : 'Show translation',
             style: { ...sideBtn, color: ownOpen[i] ? C.accentText : C.ink } }, arrow(ownOpen[i])),
           (offerMtl && !mtlAlways) && React.createElement('button', { key: 'mtl', onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide machine translation' : (saved ? 'Show machine translation' : 'Machine-translate this paragraph'),
-            style: { ...sideBtn, color: tlOpen[i] ? C.accentText : (saved ? C.gold : C.muted), opacity: (tlOpen[i] || saved) ? 1 : 0.6 } },
+            style: { ...sideBtn, color: tlOpen[i] ? C.accentText : (saved ? C.goldText : C.muted), opacity: (tlOpen[i] || saved) ? 1 : 0.6 } },
             arrow(tlOpen[i], '»')),
           // Notes (when "Show annotations" is on): coloured when this paragraph has one.
           (book.showNotes && !notesOnly) && React.createElement('button', { key: 'note', onClick: () => setNoteEdit({ i, text: noteText }), title: noteText ? 'Open note' : 'Add a note',
-            style: { ...sideBtn, color: noteText ? C.gold : C.muted, opacity: noteText ? 1 : 0.6 } }, noteText ? React.createElement(NoteIcon, { size: 15, written: true }) : React.createElement(PlusIcon, { size: 15 })),
+            style: { ...sideBtn, color: noteText ? C.goldText : C.muted, opacity: noteText ? 1 : 0.6 } }, noteText ? React.createElement(NoteIcon, { size: 15, written: true }) : React.createElement(PlusIcon, { size: 15 })),
           // The grammar helper (when "Show helper" is on): coloured while its explanation is kept.
           (book.showHelper && !notesOnly) && (() => { const kept = !!helpGet(book.id, ch, i);
             return React.createElement('button', { key: 'help', onClick: () => openHelp(i), title: kept ? 'Open the grammar explanation' : 'Explain the grammar',
-              style: { ...sideBtn, color: kept ? C.gold : C.muted, opacity: kept ? 1 : 0.6 } }, React.createElement(HelpIcon, { size: 15 })); })()
+              style: { ...sideBtn, color: kept ? C.goldText : C.muted, opacity: kept ? 1 : 0.6 } }, React.createElement(HelpIcon, { size: 15 })); })()
         ].filter(Boolean);
         if (!btns.length) return null;
         return React.createElement('div', out
@@ -8452,7 +8466,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
                   : [mv(it.j, 'Move up and shift', 'upAll'), mv(it.j, 'Move down and shift', 'downAll'), mv(it.j, 'Move up', 'up'), mv(it.j, 'Move down', 'down'), mv(it.j, 'Remove', 'remove')])))
           : (own || []).map((t, k) => React.createElement('div', { key: k, style: { marginTop: k ? 6 : 0 } }, t))),
         showMtl && React.createElement('div', { style: { marginTop: showOwn ? 8 : 0 } },
-          showOwn && React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, color: C.gold, marginRight: 6 } }, 'MTL'),
+          showOwn && React.createElement('span', { style: { fontSize: 8.5, fontWeight: 600, letterSpacing: 0.8, color: C.goldText, marginRight: 6 } }, 'MTL'),
           (tlEdit && tlEdit.i === i)
             // Edited in place: the text becomes a box, with Cancel and Save.
             ? React.createElement('div', { key: 'ed' },
@@ -8725,7 +8739,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
               title: label === 'Reset' ? 'Undo all paragraph matching changes in this chapter' : undefined,
               onClick: label === 'Done' ? toggleEditing : label === 'Reset' ? () => { undoRef.current.push({ map: gMap, at: lastFix }); saveMap(null); } : () => { toggleEditing(); onOrganise(); },
               style: { background: C.card, border: `1px solid ${lit ? C.gold : C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12,
-                fontWeight: lit ? 600 : 400, cursor: off ? 'default' : 'pointer', color: off ? C.line : lit ? C.gold : C.muted } }, label);
+                fontWeight: lit ? 600 : 400, cursor: off ? 'default' : 'pointer', color: off ? C.line : lit ? C.goldText : C.muted } }, label);
           }))
       : React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement('button', { onClick: onBack,
@@ -9235,7 +9249,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
             const nHelps = helpOpenFor(book.id).filter(h => h.ch < book.chapters.length).length;
             if (!nNotes && !nMarks && !nHelps) return null;
             const ib = (key, title, icon, n, onClick) => React.createElement('button', { key, title, onClick,
-              style: { background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0', color: C.gold, fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 } }, icon, n);
+              style: { background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0', color: C.goldText, fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 } }, icon, n);
             return React.createElement('div', { style: { display: 'flex', gap: 16, marginTop: 8 } },
               nNotes > 0 && ib('n', 'All notes', React.createElement(NoteIcon, { size: 16, written: true }), nNotes, () => setListOpen('notes')),
               nMarks > 0 && ib('m', 'Bookmarks', React.createElement(BookmarkIcon, { size: 14 }), nMarks, () => setListOpen('marks')),
@@ -9268,12 +9282,12 @@ function BooksMode({ readerProps, onStudyFromText }) {
               display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
             React.createElement('div', { style: { fontSize: 11, color: C.muted, minWidth: 20 } }, i + 1),
             React.createElement('div', { style: { minWidth: 0, fontSize: 14, color: C.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
-            (book.marks || []).includes(i) && React.createElement('span', { title: 'Bookmarked', style: { color: C.gold, flexShrink: 0, display: 'inline-flex' } }, React.createElement(BookmarkIcon, { size: 14 })),
+            (book.marks || []).includes(i) && React.createElement('span', { title: 'Bookmarked', style: { color: C.goldText, flexShrink: 0, display: 'inline-flex' } }, React.createElement(BookmarkIcon, { size: 14 })),
             on && React.createElement('span', { style: { background: C.paperDark, color: C.ink, fontSize: 10, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap', flexShrink: 0 } }, 'Last read'),
             React.createElement('div', { style: { flex: 1 } }),
             // Notes in this chapter: tap for the list.
             (book.notes && book.notes[i] > 0) && React.createElement('button', { onClick: (e) => { e.stopPropagation(); setNotesFor(i); }, title: 'Notes in this chapter',
-              style: { background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0 2px 8px', color: C.gold, fontSize: 12, fontWeight: 600,
+              style: { background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0 2px 8px', color: C.goldText, fontSize: 12, fontWeight: 600,
                 display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 } }, React.createElement(NoteIcon, { size: 16, written: true }), book.notes[i]));
         })
       ),
@@ -9316,7 +9330,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
                 style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 8, padding: '8px 12px', cursor: 'pointer' } },
                 React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 11, color: C.muted, marginBottom: 3 } },
                   React.createElement('span', { style: { minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${r.ch + 1} · ${book.chapters[r.ch]}`),
-                  React.createElement('span', { style: { color: C.gold, fontWeight: 600, flexShrink: 0 } }, names[r.where])),
+                  React.createElement('span', { style: { color: C.goldText, fontWeight: 600, flexShrink: 0 } }, names[r.where])),
                 React.createElement('div', { style: { fontSize: 14, lineHeight: 1.5, color: C.ink, overflowWrap: 'anywhere' } },
                   r.pre, React.createElement('span', { style: { background: C.paperDark, fontWeight: 700, borderRadius: 3, padding: '0 1px' } }, r.hit), r.post))))));
       })(),
@@ -9368,7 +9382,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
                     style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 8, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
                     React.createElement('div', { style: { fontSize: 11, color: C.muted, minWidth: 20 } }, c + 1),
                     React.createElement('div', { style: { flex: 1, minWidth: 0, fontSize: 14, color: C.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, book.chapters[c]),
-                    React.createElement('span', { style: { color: C.gold, display: 'inline-flex' } }, React.createElement(BookmarkIcon, { size: 14 }))))
+                    React.createElement('span', { style: { color: C.goldText, display: 'inline-flex' } }, React.createElement(BookmarkIcon, { size: 14 }))))
                   : React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: 20, fontSize: 13 } }, 'No bookmarks.'))));
       })(),
       (notesFor != null && notesFor < book.chapters.length) && React.createElement(BookChapter, { key: 'notes:' + book.id + ':' + notesFor, notesOnly: true,
