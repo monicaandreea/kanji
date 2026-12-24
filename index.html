@@ -581,15 +581,16 @@ function deriveMid(accentHex, base, tone) {
     t.gold = read(C2(gh, Math.min(s * 0.7, 55), 44), 3);
     t.wrong = read(C2(ch, d, 40), 2.6);
     // Mastered words: deeper than the cards, with a near-black outline and a dimmer tick.
-    // Mastered words: as dark as the bar at the top, with a near-black outline and a dimmer tick.
-    t.softGreen = t.header; t.softGreenBright = C2(h, Math.min(s * 0.7, 50), 16); t.softRed = C2(ch, Math.min(s * 0.7, 50), 19);
+    // Mastered words: the same colour as the main buttons, with a near-black outline and a dimmer tick.
+    t.softGreen = t.accent; t.softGreenBright = C2(h, Math.min(s * 0.7, 50), 16); t.softRed = C2(ch, Math.min(s * 0.7, 50), 19);
     t.masteredLine = C2(h, Math.min(s * 0.7, 50), 4); t.masteredTick = C2(h, d, 54);
     // Words in your list: a dark tint, a dark outline and a dark tick box.
     { let L = 19; while (L > 14 && ratio(C2(gh, Math.min(s * 0.6, 45), L), t.card) < 1.25) L -= 1; t.softGold = C2(gh, Math.min(s * 0.6, 45), L); }
     t.deckLine = C2(gh, Math.min(s * 0.7, 55), 10); t.deckBox = t.deckLine; t.deckTick = C2(gh, 40, 72);
-    // In reading text: mastered words as dark as the top bar, words in your list a dimmer gold.
+    // In reading text: mastered words as dark as the top bar; words in your list (studied or
+    // not) a vivid light tone, so they stand apart from the normal writing.
     t.wordMastered = t.header;
-    { const g = rgbToHsl(hexToRgb(t.gold)); t.wordDeck = hslToHex(g.h, g.s * 0.62, Math.min(g.l + 2, 78)); }
+    t.wordDeck = read(C2(gh, 100, 76), 3); t.wordInList = t.wordDeck;
     { let L = 54; while (L < 70 && ratio(C2(h, d, L), t.softGreen) < 3.2) L += 2; t.masteredTick = C2(h, d, L); }
   } else if (pastel) {
     // Light cards with dark writing on the dusty page (see applySurfaceCss): cards a mid-light
@@ -621,7 +622,7 @@ function deriveMid(accentHex, base, tone) {
     const rgbS = (hex) => { const c = hexToRgb(hex); return 'rgb(' + c.r + ', ' + c.g + ', ' + c.b + ')'; };
     const sel = (list) => list.map(hex => '[style*="' + rgbS(hex) + '"]').join(',');
     // In reading text: words in your list a dark green-ish tone of their own, mastered words pale.
-    const deckDark = dim(C2(gh, 73, 20), 2.4);
+    const deckDark = dim(C2(gh, 100, 32), 2);   // (a deep vivid tone; studied or not)
     t.wordMastered = C2(h, 70, hz ? 91 : 89);
     const vars = (ink, muted, a, g, dk) => '--t-ink:' + ink + ';--t-muted:' + muted + ';--t-accent:' + a + ';--t-gold:' + g + ';--t-deck:' + dk + ';';
     t.surfaceCss = ':root{' + vars(lightInk, lightMuted, aLight, gLight, gLight) + '}'
@@ -631,7 +632,7 @@ function deriveMid(accentHex, base, tone) {
       + 'ruby rt{color:var(--t-muted)}input::placeholder,textarea::placeholder{color:var(--t-muted);opacity:.75}';
     t.ink = 'var(--t-ink)'; t.muted = 'var(--t-muted)';
     t.accentText = 'var(--t-accent)'; t.labelC = 'var(--t-accent)'; t.accent2Text = 'var(--t-accent)'; t.labelJ = 'var(--t-gold)';
-    t.goldText = 'var(--t-gold)'; t.wordDeck = 'var(--t-deck)';
+    t.goldText = 'var(--t-gold)'; t.wordDeck = 'var(--t-deck)'; t.wordInList = 'var(--t-deck)';
   } else {
     // vibrant, and the main colour of Contrast and Prism
     if (duo) relit('header', hz ? 15 : 16, hz ? 62 : 12); else t.header = C2(h, hz ? 70 : 34, 17);
@@ -857,6 +858,7 @@ function paletteFor(name) {
   // wordDeck, wordMastered: a word in your list / a mastered word inside reading text.
   if (!r.goldText) r.goldText = r.gold;
   if (!r.wordDeck) r.wordDeck = r.gold;
+  if (!r.wordInList) r.wordInList = r.muted;   // (in your list, never studied)
   if (!r.wordMastered) r.wordMastered = r.correct;
   if (!r.wordMasteredZh) r.wordMasteredZh = q.wordMastered || r.correctZh;
   return r;
@@ -1102,7 +1104,7 @@ function tokenStatus(tok, statusMap) {
   }
   return null;
 }
-const STATUS_COLOR_KEY = { inlist: 'muted', studying: 'wordDeck', mastered: 'wordMastered' };
+const STATUS_COLOR_KEY = { inlist: 'wordInList', studying: 'wordDeck', mastered: 'wordMastered' };
 // Module-level holder so TappableSentence can colour words without prop-drilling
 // through every intermediate component. Set by App when the setting is on.
 let _wordStatusMap = null;
