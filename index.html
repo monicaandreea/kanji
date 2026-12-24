@@ -533,38 +533,78 @@ function deriveDuo(accentHex, base, tone) {
 }
 // Hazy and Dusty: two modes between Light and Dark, with light text on a mid-dark page.
 // Hazy's page is a clear tint of your colour, with bright text and strong lines (more
-// contrast); Dusty's is your colour with nearly all the colour taken out. Each takes the
-// chosen tone as Dark draws it, then lifts the surfaces, and lightens the accents until
-// they read on the lighter cards.
+// contrast); Dusty's is your colour with nearly all the colour taken out.
+// On these mid-dark cards one shade cannot be both a good fill and readable small text, so
+// each tone gives the main colour as a pair: "accent" for fills (buttons, the pressed tile)
+// and "accentText" for text, outlines and thin marks.
+//   vibrant, contrast, prism: fills at full strength, text a brighter shade of the same
+//   pastel: pale, soft fills and text
+//   goth:   fills, the header and mastered rows darker than the cards, in a deep shade of the
+//           colour; body text dimmer; small text only as dark as still reads
+// (Contrast and Prism keep their second colour as Dark draws it, lightened to read.)
 function deriveMid(accentHex, base, tone) {
   const t = { ...deriveTheme(accentHex, 'dark', tone) };
   const rgb = hexToRgb(accentHex) || hexToRgb('#6b4a8f'), { h, s } = rgbToHsl(rgb);
-  const grey = s < 8, hz = base === 'hazy', k = grey ? 0 : 11;
+  const grey = s < 8, hz = base === 'hazy', k = grey ? 0 : 11, goth = tone === 'goth', pastel = tone === 'pastel';
   const satF = 0.35 + (Math.max(0, Math.min(100, s)) / 100) * 1.35;
   const S = (b, lo, hi) => grey ? 0 : Math.max(lo, Math.min(hi, b * satF));
   const sat = (b, lo, hi) => hz ? S(b, lo, hi) : k;
+  const C2 = (H, Sx, L) => hslToHex(((H % 360) + 360) % 360, grey ? 0 : Sx, L);
+  const gh = h + 30, ch = h + 330;
+  // surfaces
   t.paper = hslToHex(h, sat(24, 6, 36), hz ? 22 : 24);
   t.card = hslToHex(h, sat(24, 6, 36), 31);
   t.paperDark = t.card;
-  t.line = hslToHex(h, sat(24, 10, 38), hz ? 50 : 46);
-  t.ink = hz ? hslToHex(h, S(20, 8, 30), 97) : hslToHex(h, Math.min(k + 4, 12), 95);
-  t.muted = hz ? hslToHex(h, S(16, 8, 28), 80) : hslToHex(h, k, 74);
-  const relit = (key, L, cap) => { const c = hexToRgb(t[key]); if (!c) return; const x = rgbToHsl(c); t[key] = hslToHex(x.h, cap == null ? x.s : Math.min(x.s, cap), L); };
-  relit('header', hz ? 15 : 16, hz ? 62 : 12);
-  relit('softGreen', hz ? 42 : 38); relit('softGreenBright', hz ? 48 : 44); relit('softRed', hz ? 40 : 36);
-  if (t.softGreenZh) relit('softGreenZh', hz ? 42 : 38);
+  t.line = hslToHex(h, sat(goth ? 22 : 24, goth ? 8 : 10, goth ? 32 : 38), goth ? (hz ? 40 : 39) : (hz ? 50 : 46));
+  t.ink = goth ? (hz ? hslToHex(h, S(18, 6, 26), 84) : hslToHex(h, Math.min(k, 8), 84))
+    : hz ? hslToHex(h, S(20, 8, 30), 97) : hslToHex(h, Math.min(k + 4, 12), 95);
+  t.muted = goth ? hslToHex(h, hz ? S(14, 6, 22) : k, 64) : hz ? hslToHex(h, S(16, 8, 28), 80) : hslToHex(h, k, 74);
   const lum = (hex) => { const c = hexToRgb(hex), f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
   const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-  const lift = (key, need) => { const c = t[key] && hexToRgb(t[key]); if (!c) return; const x = rgbToHsl(c); let L = x.l;
-    for (let i = 0; i < 50 && L < 94 && (L < 40 || ratio(hslToHex(x.h, x.s, L), t.card) < need); i++) L += 2;
-    t[key] = hslToHex(x.h, x.s, L); };
-  ['accent', 'gold', 'correct', 'accent2', 'labelC', 'labelJ', 'correctZh'].forEach(key => lift(key, 3.2));
-  lift('wrong', 2.6);
-  // The tinted rows (mastered, wrong) carry the page's text: a yellow or green tint is
-  // darkened until that text reads on it.
-  ['softGreen', 'softGreenBright', 'softRed', 'softGreenZh'].forEach(key => { const c = t[key] && hexToRgb(t[key]); if (!c) return; const x = rgbToHsl(c); let L = x.l;
-    for (let i = 0; i < 20 && L > 24 && ratio(t.ink, hslToHex(x.h, x.s, L)) < 4.5; i++) L -= 2;
-    t[key] = hslToHex(x.h, x.s, L); });
+  // A colour for text or lines: lightened from where it starts until it reads on the cards.
+  const read = (hex, need) => { const c = hexToRgb(hex); if (!c) return hex; const x = rgbToHsl(c); let L = x.l;
+    for (let i = 0; i < 60 && L < 94 && ratio(hslToHex(x.h, x.s, L), t.card) < need; i++) L += 2;
+    return hslToHex(x.h, x.s, L); };
+  // A tinted row carries the page's text: darkened until that text reads on it.
+  const under = (hex) => { const c = hexToRgb(hex); if (!c) return hex; const x = rgbToHsl(c); let L = x.l;
+    for (let i = 0; i < 20 && L > 22 && ratio(t.ink, hslToHex(x.h, x.s, L)) < 4.5; i++) L -= 2;
+    return hslToHex(x.h, x.s, L); };
+  const relit = (key, L, cap) => { const c = t[key] && hexToRgb(t[key]); if (!c) return; const x = rgbToHsl(c); t[key] = hslToHex(x.h, cap == null ? x.s : Math.min(x.s, cap), L); };
+  const duo = tone === 'contrast' || tone === 'prism';
+  if (goth) t.muted = read(t.muted, 3.6);   // (dimmer, but the small grey text still reads on a card)
+  if (goth) {
+    const d = Math.min(s * 0.75, 58);
+    t.header = C2(h, Math.min(s * 0.7, 50), 8);
+    t.accent = C2(h, Math.min(s * 0.85, 70), 15);
+    t.accentText = read(C2(h, d, 44), 3);
+    t.correct = t.accentText;
+    t.gold = read(C2(gh, Math.min(s * 0.7, 55), 44), 3);
+    t.wrong = read(C2(ch, d, 40), 2.6);
+    t.softGreen = C2(h, Math.min(s * 0.7, 50), 19); t.softGreenBright = C2(h, Math.min(s * 0.7, 50), 24); t.softRed = C2(ch, Math.min(s * 0.7, 50), 19);
+  } else if (pastel) {
+    relit('header', hz ? 15 : 16, hz ? 62 : 12);
+    t.accent = C2(h, Math.min(s, 58), 80);
+    t.accentText = read(C2(h, Math.min(s, 55), 82), 3.2);
+    t.correct = read(C2(h, Math.min(s, 55), 84), 3.2);
+    t.gold = read(C2(gh, 50, 82), 3.2);
+    t.wrong = read(t.wrong, 2.6);
+    t.softGreen = under(C2(h, 30, hz ? 44 : 42)); t.softGreenBright = under(C2(h, 30, hz ? 50 : 48)); t.softRed = under(C2(ch, 30, hz ? 42 : 40));
+  } else {
+    // vibrant, and the main colour of Contrast and Prism
+    if (duo) relit('header', hz ? 15 : 16, hz ? 62 : 12); else t.header = C2(h, hz ? 70 : 34, 17);
+    t.accent = grey ? hslToHex(h, 0, 62) : hslToHex(h, Math.max(78, s), 56);
+    t.accentText = read(C2(h, Math.max(82, s), 68), 3.2);
+    t.correct = t.accentText;
+    t.wrong = read(t.wrong, 2.6);
+    t.softGreen = under(C2(h, 72, hz ? 38 : 36)); t.softGreenBright = under(C2(h, 72, hz ? 44 : 42)); t.softRed = under(C2(ch, 60, hz ? 38 : 36));
+    if (duo) {
+      // the second colour, as Dark draws it, lightened to read
+      ['gold', 'accent2', 'labelC', 'correctZh'].forEach(key => { if (t[key]) t[key] = read(t[key], 3.2); });
+      t.accent2Text = t.accent2;
+      t.labelJ = t.accentText;
+      if (t.softGreenZh) { relit('softGreenZh', hz ? 40 : 37); t.softGreenZh = under(t.softGreenZh); }
+    } else t.gold = read(C2(gh, 88, 66), 3.2);
+  }
   return t;
 }
 function deriveTheme(accentHex, base, tone) {
@@ -758,7 +798,12 @@ function paletteFor(name) {
   _toneNow = name === "custom" ? loadCustomTone() : 'vibrant';
   // (Three colours only the two-colour tones set apart: elsewhere they are the usual ones.)
   const p = name === "dark" ? DARK : name === "custom" ? deriveTheme(loadCustomAccent(), loadCustomBase(), _toneNow) : LIGHT;
-  return { accent2: p.accent, labelC: p.accent, labelJ: p.gold, correctZh: p.correct, softGreenZh: p.softGreen, duo: false, ...p };
+  // (accentText: the main colour where it is text, an outline or a thin mark. The same as the
+  // fill everywhere except Hazy and Dusty, where a fill can be too deep or too dark to read.)
+  const q = { accentText: p.accent, ...p };
+  // (accent2 / accent2Text: the same pair for the second colour of Contrast and Prism; in the
+  // other tones they are simply the main colour again.)
+  return { accent2: q.accent, accent2Text: q.accent2 || q.accentText, labelC: q.accentText, labelJ: p.gold, correctZh: p.correct, softGreenZh: p.softGreen, duo: false, ...q };
 }
 function hexLight(hex) { const r = hexToRgb(hex); return r ? rgbToHsl(r).l : 50; }
 // C is a live object; its properties are swapped when the theme changes.
@@ -771,7 +816,7 @@ function applyTheme(name) {
   document.body.style.background = C.paper;
   // Furigana and pinyin follow the theme (the same colour as translation text).
   try { document.documentElement.style.setProperty('--reading-color', C.muted); } catch (e) {}
-  try { document.documentElement.style.setProperty('--sb-thumb', C.accent); document.documentElement.style.setProperty('--sb-track', C.paper); } catch (e) {}
+  try { document.documentElement.style.setProperty('--sb-thumb', C.accentText); document.documentElement.style.setProperty('--sb-track', C.paper); } catch (e) {}
   // Update the mobile status-bar / address-bar tint to match the header.
   try {
     let meta = document.querySelector('meta[name="theme-color"]');
@@ -2287,7 +2332,7 @@ function ZhEntry({ entry, label, labelColor, tappable }) {
       React.createElement('span', { title: tappable ? 'Open this Chinese word' : undefined,
         onClick: tappable ? (e) => { e.stopPropagation(); if (_zhSave && _zhSave.open) _zhSave.open(entry); } : undefined,
         style: { fontSize: 22, fontWeight: 700, color: C.ink, ...(tappable ? { cursor: 'pointer', borderBottom: `1px dotted ${zhUnderline()}`, paddingBottom: 1 } : {}) } }, entry.simp),
-      React.createElement('span', { style: { fontSize: 13, color: C.accent, fontWeight: 600 } }, entry.pinyin)
+      React.createElement('span', { style: { fontSize: 13, color: C.accentText, fontWeight: 600 } }, entry.pinyin)
     ),
     React.createElement('div', { style: { fontSize: 12, color: C.ink, marginTop: 3, lineHeight: 1.4 } },
       entry.defs.slice(0, 3).join(', '))
@@ -2302,7 +2347,7 @@ function ChineseCard({ zh, stacked, tappable }) {
   const same = zh.same;
   const everyday = zh.pivot[0]; // best everyday-word candidate
   const entries = [];
-  if (same) entries.push({ e: same, label: everyday ? 'Same characters' : null, color: C.accent });
+  if (same) entries.push({ e: same, label: everyday ? 'Same characters' : null, color: C.accentText });
   if (everyday) entries.push({ e: everyday, label: same ? 'Everyday word' : null, color: C.gold });
   if (!entries.length) return null;
   const cardStyle = { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, overflow: 'hidden' };
@@ -2357,7 +2402,7 @@ function KanjiChinese({ char }) {
     React.createElement('div', { style: { fontSize: 11, color: C.muted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 3 } }, 'Chinese'),
     React.createElement('div', { style: { display: 'flex', alignItems: 'baseline', gap: 10 } },
       React.createElement('span', { style: { fontSize: 24, fontWeight: 700, color: C.ink } }, zh.simp),
-      React.createElement('span', { style: { fontSize: 15, color: C.accent, fontWeight: 600 } }, zh.pinyin)
+      React.createElement('span', { style: { fontSize: 15, color: C.accentText, fontWeight: 600 } }, zh.pinyin)
     ),
     React.createElement('div', { style: { fontSize: 13, color: C.ink, marginTop: 2 } }, zh.defs.slice(0, 3).join(', '))
   );
@@ -2779,11 +2824,11 @@ function DockHandle({ who }) {
     return side === 'left' ? { left: 12, width: w } : { right: 12, width: w };
   };
   const zone = (key, label, style) => React.createElement('div', { key, style: { position: 'fixed', zIndex: 400, pointerEvents: 'none', borderRadius: 12, boxSizing: 'border-box',
-    border: `2px dashed ${C.accent}`, background: over === key ? C.accent : 'transparent', opacity: over === key ? 0.28 : 0.7,
-    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.accent, textAlign: 'center', overflow: 'hidden', ...style } }, (over === key || (style.width && style.width < 110)) ? null : label);
+    border: `2px dashed ${C.accentText}`, background: over === key ? C.accentText : 'transparent', opacity: over === key ? 0.28 : 0.7,
+    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.accentText, textAlign: 'center', overflow: 'hidden', ...style } }, (over === key || (style.width && style.width < 110)) ? null : label);
   return React.createElement('div', { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: () => setDrag(null), title: 'Drag to the side of the text',
     className: 'dock-grip', style: { display: 'flex', justifyContent: 'center', padding: '2px 0 8px', margin: '-8px 0 0', cursor: drag ? 'grabbing' : 'grab', touchAction: 'none', flexShrink: 0 } },
-    React.createElement('div', { style: { width: 40, height: 4, borderRadius: 2, background: drag ? C.accent : C.line } }),
+    React.createElement('div', { style: { width: 40, height: 4, borderRadius: 2, background: drag ? C.accentText : C.line } }),
     drag && [
       dockCan(who, 'left') && zone('left', 'Left of the text', { top: 64, bottom: 64, ...sideZone('left') }),
       dockCan(who, 'right') && zone('right', 'Right of the text', { top: 64, bottom: 64, ...sideZone('right') }),
@@ -2866,7 +2911,7 @@ function WordStrip({ buttons, onClose, children, extra }) {
   const barPos = place.bar === 'top' ? { top: barOff } : { bottom: `calc(${base} + ${barOff}px)` };
   const areaPos = place.area === 'top' ? { top: areaOff } : { bottom: `calc(${base} + ${areaOff}px)` };
   const moving = (who) => (drag && drag.who === who) ? { transform: `translateY(${drag.dy}px)`, zIndex: 59, opacity: 0.92, transition: 'none' } : null;
-  const outline = adjust ? { outline: `2px dashed ${C.accent}`, outlineOffset: -2, zIndex: 58, touchAction: 'none', cursor: 'grab' } : null;
+  const outline = adjust ? { outline: `2px dashed ${C.accentText}`, outlineOffset: -2, zIndex: 58, touchAction: 'none', cursor: 'grab' } : null;
   const edge = place.area === 'bottom' ? { top: -9 } : { bottom: -9 };   // the edge that faces the text
   // Done sits in the middle of the text that is left between the two pieces.
   const usedT = (place.bar === 'top' ? STRIP_BAR_H : 0) + (place.area === 'top' ? place.h : 0);
@@ -2880,14 +2925,14 @@ function WordStrip({ buttons, onClose, children, extra }) {
       style: { ...barPos, height: STRIP_BAR_H, display: 'flex', background: C.paper, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, ...outline, ...moving('bar') } },
       buttons.map(b => React.createElement('button', { key: b.key, onClick: (b.disabled || adjust) ? undefined : b.onClick, disabled: !!b.disabled, title: b.title, 'aria-label': b.title,
         style: { flex: 1, minWidth: 0, border: 'none', background: 'none', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17, fontWeight: 600, lineHeight: 1,
-          color: b.tint || (b.on ? C.accent : C.ink), opacity: (b.disabled && !b.on) ? 0.3 : 1, cursor: b.disabled ? 'default' : 'pointer', pointerEvents: adjust ? 'none' : undefined } },
+          color: b.tint || (b.on ? C.accentText : C.ink), opacity: (b.disabled && !b.on) ? 0.3 : 1, cursor: b.disabled ? 'default' : 'pointer', pointerEvents: adjust ? 'none' : undefined } },
         b.icon ? React.createElement(StripIcon, { name: b.icon }) : b.label))),
     React.createElement('div', { className: 'wstrip wstrip-area', onPointerDown: adjust ? moveStart('area') : undefined,
       style: { ...areaPos, height: place.h, background: C.paper, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, display: 'flex', flexDirection: 'column', ...outline, ...moving('area') } },
       // Adjust mode: the edge facing the text is the handle that changes the height.
       adjust && React.createElement('div', { className: 'wstrip-size', onPointerDown: sizeStart, title: 'Drag to change the height',
         style: { position: 'absolute', left: 0, right: 0, height: 22, ...edge, display: 'flex', alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'ns-resize', zIndex: 1 } },
-        React.createElement('div', { style: { width: 52, height: 6, borderRadius: 3, background: C.accent } })),
+        React.createElement('div', { style: { width: 52, height: 6, borderRadius: 3, background: C.accentText } })),
       !adjust && React.createElement('div', { style: { position: 'absolute', top: 4, right: 6, display: 'flex', alignItems: 'center' } },
         extra,
         React.createElement('button', { onClick: () => setAdjust(true), title: 'Move or resize', 'aria-label': 'Move or resize',
@@ -2982,11 +3027,11 @@ function SideGrip({ side, onSide }) {
     return k === 'left' ? { left: Math.max(12, Math.round(r.left - SIDE_GAP - w)), width: w } : { left: Math.round(r.right + SIDE_GAP), width: w };
   };
   const zone = (key, label) => { const st = area(key); return React.createElement('div', { key, style: { position: 'fixed', zIndex: 400, pointerEvents: 'none', borderRadius: 12, boxSizing: 'border-box',
-    border: `2px dashed ${C.accent}`, background: over === key ? C.accent : 'transparent', opacity: over === key ? 0.28 : 0.7, top: SIDE_TOP, bottom: 16,
-    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.accent, textAlign: 'center', overflow: 'hidden', ...st } }, (over === key || key === side || st.width < 110) ? null : label); };
+    border: `2px dashed ${C.accentText}`, background: over === key ? C.accentText : 'transparent', opacity: over === key ? 0.28 : 0.7, top: SIDE_TOP, bottom: 16,
+    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.accentText, textAlign: 'center', overflow: 'hidden', ...st } }, (over === key || key === side || st.width < 110) ? null : label); };
   return React.createElement('div', { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: () => setDrag(null), title: 'Drag to the other side',
     className: 'side-grip', style: { display: 'flex', justifyContent: 'center', padding: '2px 0 10px', cursor: drag ? 'grabbing' : 'grab', touchAction: 'none', flexShrink: 0 } },
-    React.createElement('div', { style: { width: 40, height: 4, borderRadius: 2, background: drag ? C.accent : C.line } }),
+    React.createElement('div', { style: { width: 40, height: 4, borderRadius: 2, background: drag ? C.accentText : C.line } }),
     drag && [zone('left', 'Left of the list'), zone('right', 'Right of the list')]);
 }
 
@@ -3416,7 +3461,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
   // so tapping never lands on an empty dictionary. Just an arrow.
   const dictBtn = (word) => (onOpenDict && inUserDict && inUserDict(word)) ? React.createElement('button', {
     onClick: () => onOpenDict(word), title: 'Open in Dictionary',
-    style: { marginLeft: 'auto', background: 'none', border: 'none', color: C.accent,
+    style: { marginLeft: 'auto', background: 'none', border: 'none', color: C.accentText,
       fontSize: 15, cursor: 'pointer', padding: '2px 4px', flexShrink: 0, lineHeight: 1,
       display: 'inline-flex', alignItems: 'center' } },
     '→') : null;
@@ -3426,7 +3471,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
     // characters on the right; just the characters when there is no matching word.
     const tag = (text, color) => React.createElement('div', { style: { fontSize: 9.5, fontWeight: 700, letterSpacing: 0.4, color, textTransform: 'uppercase', marginBottom: 3 } }, text);
     const wholeEl = jp.whole && React.createElement('div', { style: { flex: 1, minWidth: 0 } },
-      jp.chars && tag('Same characters', C.accent),
+      jp.chars && tag('Same characters', C.accentText),
       React.createElement('div', { style: { display: 'flex', alignItems: 'baseline', gap: 7, flexWrap: 'wrap' } },
         React.createElement('span', onTapJa
           ? { onClick: () => onTapJa({ basic: jp.whole.word, surface: jp.whole.word, reading: jp.whole.reading || '', foundFor: simp }), title: 'Open this Japanese word',
@@ -3444,7 +3489,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
             React.createElement('span', { style: { fontSize: 17, fontWeight: 700, color: C.ink, flexShrink: 0 } }, c.word),
             React.createElement('span', { style: { fontSize: 12, color: C.muted, flex: 1, minWidth: 0, lineHeight: 1.35 } }, c.reading || ''),
             onTapChar ? (inUserDict && inUserDict(c.word)) && React.createElement('button', { onClick: () => onTapChar(c.word), title: 'Open this character',
-              style: { background: 'none', border: 'none', color: C.accent, fontSize: 15, cursor: 'pointer', padding: '2px 0 2px 4px', flexShrink: 0, lineHeight: 1,
+              style: { background: 'none', border: 'none', color: C.accentText, fontSize: 15, cursor: 'pointer', padding: '2px 0 2px 4px', flexShrink: 0, lineHeight: 1,
                 display: 'inline-flex', alignItems: 'center' } }, '→') : dictBtn(c.word)),
           React.createElement('div', { style: { fontSize: 12, color: C.ink, marginTop: 1, lineHeight: 1.4 } }, c.meanings.join(c.kanji ? ', ' : '; '))))));
     const pad = { padding: '11px 13px' };
@@ -3484,7 +3529,7 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
             // Only for characters in your dictionary, as before. In the popup the arrow shows the
             // character's own card in place; elsewhere it opens the Dictionary.
             onTapChar ? (inUserDict && inUserDict(c.word)) && React.createElement('button', { onClick: () => onTapChar(c.word), title: 'Open this character',
-              style: { marginLeft: 'auto', background: 'none', border: 'none', color: C.accent, fontSize: 15, cursor: 'pointer', padding: '2px 4px', flexShrink: 0, lineHeight: 1,
+              style: { marginLeft: 'auto', background: 'none', border: 'none', color: C.accentText, fontSize: 15, cursor: 'pointer', padding: '2px 4px', flexShrink: 0, lineHeight: 1,
                 display: 'inline-flex', alignItems: 'center' } }, '→') : dictBtn(c.word)
           ),
           React.createElement('div', { style: { fontSize: 13, color: C.ink, marginTop: 1, lineHeight: 1.4 } }, c.meanings.join(c.kanji ? ', ' : '; '))
@@ -3535,7 +3580,7 @@ function ZhSplitPicker({ near, onClose, onSaved }) {
       React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
         options.map((o, i) => React.createElement('button', { key: o.join('|'), onClick: () => setSel(i),
           style: { display: 'block', width: '100%', textAlign: 'left', padding: '10px 12px', borderRadius: 8, cursor: 'pointer', background: C.card,
-            border: `2px solid ${i === sel ? C.accent : C.line}` } },
+            border: `2px solid ${i === sel ? C.accentText : C.line}` } },
           React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, marginBottom: 4 } },
             React.createElement('span', { lang: 'zh-Hans', style: { fontSize: 18, fontWeight: 700, color: C.ink } }, o.join('  +  ')),
             i === 0 && React.createElement('span', { style: { fontSize: 11, color: C.muted, flexShrink: 0 } }, 'current')),
@@ -3660,9 +3705,9 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
     return React.createElement(React.Fragment, null,
       React.createElement(WordStrip, { onClose, extra: splitIconEl, buttons: [
           { key: 'prev', icon: 'prev', title: 'Previous word', onClick: () => strip.step(-1) },
-          { key: 'add', icon: 'add', title: have || added ? 'In your words' : 'Add to my words', disabled: !canSave || have || added, tint: C.duo ? C.accent2 : null,
+          { key: 'add', icon: 'add', title: have || added ? 'In your words' : 'Add to my words', disabled: !canSave || have || added, tint: C.duo ? C.accent2Text : null,
             onClick: () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs, src: entry.src || null }); setAdded(true); } },
-          { key: 'master', icon: 'check', title: mastered ? 'Mastered' : 'Mark as mastered', on: mastered, disabled: !saved || mastered || !_mastery, tint: C.duo ? C.accent2 : null, onClick: () => { _mastery.mark(saved.id); setStripM(true); } },
+          { key: 'master', icon: 'check', title: mastered ? 'Mastered' : 'Mark as mastered', on: mastered, disabled: !saved || mastered || !_mastery, tint: C.duo ? C.accent2Text : null, onClick: () => { _mastery.mark(saved.id); setStripM(true); } },
           { key: 'lang', label: '日', title: 'Japanese', on: stripJa, onClick: () => setStripJa(v => !v) },
           { key: 'next', icon: 'next', title: 'Next word', onClick: () => strip.step(1) }] },
         stripJa
@@ -3981,7 +4026,7 @@ function StudyMode({ items, progress, onAnswer, onCurrentWord, onTapKanji, onTap
         <div onClick={skip} style={{ fontSize:13, color:C.muted, cursor:'pointer' }}>Skip</div>
         {!isWrite && !drawMode && (
           <div onClick={()=>{ setDrawMode(true); setClearTrigger(t=>t+1); }}
-            style={{ fontSize:13, color:C.accent, fontWeight:600, cursor:'pointer' }}>Practice</div>
+            style={{ fontSize:13, color:C.accentText, fontWeight:600, cursor:'pointer' }}>Practice</div>
         )}
       </div>
     </div>
@@ -4197,8 +4242,8 @@ function StudyMode({ items, progress, onAnswer, onCurrentWord, onTapKanji, onTap
     // Reserve ~1em per char, but cap so long words don't overflow the line.
     const blankW = Math.min(Math.max(wordLen, 2.5), 4.5) + 'em';
     const slotStyle = { position:'relative', display:'inline-block', minWidth:blankW, textAlign:'center',
-      margin:'0 2px', color:C.accent, fontWeight:700, whiteSpace:'nowrap' };
-    const underline = <span style={{ position:'absolute', left:0, right:0, bottom:6, height:2, background:C.accent }} />;
+      margin:'0 2px', color:C.accentText, fontWeight:700, whiteSpace:'nowrap' };
+    const underline = <span style={{ position:'absolute', left:0, right:0, bottom:6, height:2, background:C.accentText }} />;
     return (
       <div style={{ display:'flex', flexDirection:'column', gap:16 }}>
         <div style={{ textAlign:'center' }}>
@@ -4298,7 +4343,7 @@ function ViewTextsPopup({ word, library, onOpenText, onClose, zh }) {
                   style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 8, padding: '10px 12px',
                     display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
                   React.createElement('div', { style: { flex: 1, minWidth: 0 } },
-                    React.createElement('div', { style: { fontSize: 14, fontWeight: 600, color: C.accent } }, it.title),
+                    React.createElement('div', { style: { fontSize: 14, fontWeight: 600, color: C.accentText } }, it.title),
                     React.createElement('div', { style: { fontSize: 11, color: C.muted, marginTop: 2,
                       whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, it.text)
                   ),
@@ -4375,6 +4420,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
   // Chinese one, pinyin as the reading, Chinese example sentences.
   const isZh = !!(editItem && editItem.lang === 'zh');
   const SA = isZh ? C.accent2 : C.accent;   // (Contrast / Prism: a Chinese word's sheet is in the second colour)
+  const SAT = isZh ? C.accent2Text : C.accentText;   // ...where it is text or an outline
   const SM = isZh ? C.correctZh : C.correct, SMS = isZh ? C.softGreenZh : C.softGreen;
   const [word, setWord] = useState(editItem ? editItem.word : '');
   const [reading, setReading] = useState(editItem ? (editItem.reading||'') : '');
@@ -4488,8 +4534,8 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
     }, 'Reset'),
     React.createElement('button', {
       onClick: () => setEditingFields(true),
-      style:{ padding:'9px 4px', borderRadius:8, border:`1px solid ${SA}`,
-        background:'transparent', color:SA, cursor:'pointer', fontSize:11, fontWeight:600, lineHeight:1.2 }
+      style:{ padding:'9px 4px', borderRadius:8, border:`1px solid ${SAT}`,
+        background:'transparent', color:SAT, cursor:'pointer', fontSize:11, fontWeight:600, lineHeight:1.2 }
     }, 'Edit'),
     React.createElement('button', {
       onClick: () => { askConfirm(`Delete "${editItem.word}"?`, { confirmLabel: 'Delete', danger: true }).then(ok => { if (ok) onRemove(); }); },
@@ -4547,7 +4593,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
       collapsible && React.createElement('div', {
         onClick: () => setExpandSentences(v => !v),
         style: { marginTop: 12, paddingTop: 10, borderTop: `1px solid ${C.line}`,
-          textAlign: 'center', fontSize: 13, color: SA, fontWeight: 600, cursor: 'pointer' } },
+          textAlign: 'center', fontSize: 13, color: SAT, fontWeight: 600, cursor: 'pointer' } },
         expandSentences ? 'Show less' : `Show ${localSentences.length - 2} more`)
     ),
     // Add-sentence inline form / button (edit mode only)
@@ -4569,7 +4615,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
           )
         )
       : React.createElement('button', { onClick:()=>setAddingSentence(true),
-          style:{ ...btn(C.card, SA), border:`1px dashed ${SA}`, padding:'9px 12px', width:'100%' } }, '+ Add sentence'))
+          style:{ ...btn(C.card, SAT), border:`1px dashed ${SAT}`, padding:'9px 12px', width:'100%' } }, '+ Add sentence'))
   );
   };
 
@@ -4741,7 +4787,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
           React.createElement('button', { onClick: () => onSetTheme('light'),
             style: { background:'none', border:'none', color: C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } }, 'Reset'),
           React.createElement('button', { onClick: () => setEditPalette(e => !e),
-            style: { background:'none', border:'none', color: editPalette ? C.accent : C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } },
+            style: { background:'none', border:'none', color: editPalette ? C.accentText : C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } },
             editPalette ? 'Done' : 'Edit'))
       ),
       React.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: editPalette ? 12 : 8, marginBottom: 12 } },
@@ -4861,7 +4907,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
             React.createElement('span', { style: { fontWeight: 400, fontSize: 12, color: C.muted } }, ' ' + hint)
           ),
           React.createElement('span', { style: { flexShrink: 0, width: 34, height: 20, borderRadius: 999,
-            background: on ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
+            background: on ? C.accentText : C.line, position: 'relative', transition: 'background .15s' } },
             React.createElement('span', { style: { position: 'absolute', top: 2, left: on ? 16 : 2,
               width: 16, height: 16, borderRadius: '50%', background: 'white', transition: 'left .15s',
               boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
@@ -4915,7 +4961,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
           React.createElement('div', { style: { color: C.muted, marginTop: 2 } }, syncNote.hint)
         );
       if (syncNote && syncNote.text)
-        return React.createElement('div', { style: { ...base, color: C.accent, fontWeight: 600 } }, syncNote.text);
+        return React.createElement('div', { style: { ...base, color: C.accentText, fontWeight: 600 } }, syncNote.text);
       return React.createElement('div', { style: { ...base, color: C.muted } },
         lastSync ? `Last synced ${syncAgo(lastSync)}` : 'Not synced yet this session.');
     })(),
@@ -4938,7 +4984,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
           ),
           // On/off toggle switch
           React.createElement('span', { style: { flexShrink: 0, width: 38, height: 22, borderRadius: 999,
-            background: on ? C.accent : C.line, position: 'relative', transition: 'background 0.15s' } },
+            background: on ? C.accentText : C.line, position: 'relative', transition: 'background 0.15s' } },
             React.createElement('span', { style: { position: 'absolute', top: 2, left: on ? 18 : 2,
               width: 18, height: 18, borderRadius: '50%', background: 'white',
               boxShadow: '0 1px 2px rgba(0,0,0,0.3)', transition: 'left 0.15s' } })
@@ -4959,7 +5005,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
           'Occasionally resurfaces a mastered word during study so you can keep it fresh or add it back.')
       ),
       React.createElement('span', { style: { flexShrink: 0, width: 40, height: 23, borderRadius: 999,
-        background: reviewMastered ? C.accent : C.line, position: 'relative', transition: 'background .15s' } },
+        background: reviewMastered ? C.accentText : C.line, position: 'relative', transition: 'background .15s' } },
         React.createElement('span', { style: { position: 'absolute', top: 2, left: reviewMastered ? 19 : 2,
           width: 19, height: 19, borderRadius: '50%', background: 'white', transition: 'left .15s',
           boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } })
@@ -5068,10 +5114,10 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
       React.createElement('div', { style: { color: C.muted, fontSize: 13, marginBottom: 12, lineHeight: 1.6 } },
         'Download your words with their sentences and study progress as a .json file, one file per language.'),
       onExport && React.createElement('button', { onClick: onExport,
-        style: { ...btn(C.card, C.accent), border: `1px solid ${C.accent}`, flex: 'unset', width: '100%' }
+        style: { ...btn(C.card, C.accentText), border: `1px solid ${C.accentText}`, flex: 'unset', width: '100%' }
       }, 'Export Japanese words'),
       onExportZh && React.createElement('button', { onClick: onExportZh,
-        style: { ...btn(C.card, C.accent), border: `1px solid ${C.accent}`, flex: 'unset', width: '100%', marginTop: onExport ? 8 : 0 }
+        style: { ...btn(C.card, C.accentText), border: `1px solid ${C.accentText}`, flex: 'unset', width: '100%', marginTop: onExport ? 8 : 0 }
       }, 'Export Chinese words')
     ),
 
@@ -5162,7 +5208,8 @@ function AddListForm({ onMerge, onClose }) {
 function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetWord, onMarkMastered, activeIds, onAddToActive, onRemoveFromActive, onAddAllToActive, onEmptyActive, masteryTarget, onTapKanji, onTapWord, onReshuffle, sortMode, setSortMode, sortDir, setSortDir, activeSortNonce, setActiveSortNonce, search, setSearch, filter, setFilter, lang, onOpenDict, inUserDict, eqOnly, setEqOnly, onOpenPair, library, onOpenText, onOpenSheet }) {
   const isZh = lang === 'zh'; // same screen for Chinese words; only the reading and the add forms differ
   // Contrast / Prism: the Chinese list is in the second colour (in every other tone the two are the same).
-  const A = isZh ? C.accent2 : C.accent, A2 = isZh ? C.accent : C.accent2;
+  const A = isZh ? C.accent2 : C.accent, A2 = isZh ? C.accentText : C.accent2Text;
+  const AT = isZh ? C.accent2Text : C.accentText;   // the same colour where it is text, not a fill
   const MC = isZh ? C.correctZh : C.correct, MS = isZh ? C.softGreenZh : C.softGreen;   // mastered: by language
   // 中 (on the Japanese list) / 日 (on the Chinese list): only the words that are also a word
   // in the other language, written with the same characters, whatever they mean there.
@@ -5326,13 +5373,13 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
         onResetWord:()=>{ onResetWord(editing.id); setEditing(null); },
         onMarkMastered:()=>{ onMarkMastered(editing.id); setEditing(null); } })}
       <div style={{ display:'flex', gap:8 }}>
-        {[['Total','all',items.length,A],['Studying','studied',studied,C.gold],['Mastered','mastered',mastered,MC],['New','new',unseen,C.muted]].map(([l,key,v,c])=>{
+        {[['Total','all',items.length,A,AT],['Studying','studied',studied,C.gold],['Mastered','mastered',mastered,MC],['New','new',unseen,C.muted]].map(([l,key,v,c,ct])=>{
           const on = filter===key;
           return React.createElement('button', { key:l, onClick:()=>setFilter(on && key!=='all' ? 'all' : key),
             style:{ flex:1, textAlign:'center', padding:'12px 4px', cursor:'pointer',
               background: on ? c : C.card, borderRadius:8,
               border:`2px solid ${on ? c : C.line}` }},
-            React.createElement('div', { style:{ fontSize:22, fontWeight:700, color: on ? 'white' : c } }, v),
+            React.createElement('div', { style:{ fontSize:22, fontWeight:700, color: on ? 'white' : (ct || c) } }, v),
             React.createElement('div', { style:{ fontSize:10, color: on ? 'white' : C.muted } }, l)
           );
         })}
@@ -5470,7 +5517,7 @@ function WordsMode({ items, progress, onRemove, onAdd, onEdit, onMerge, onResetW
               style:{ width:26, height:26, borderRadius:6, flexShrink:0, lineHeight:1, fontSize:13, color:C.muted, cursor:'pointer',
                 border:`1px solid ${C.line}`, display:'flex', alignItems:'center', justifyContent:'center',
                 // (Contrast / Prism: 中 in the second colour, 日 in yours.)
-                ...(C.duo ? { color: wordVia(item) === 'zh' ? C.accent2 : C.accent, borderColor: wordVia(item) === 'zh' ? C.accent2 : C.accent } : {}) } }, wordVia(item) === 'zh' ? '中' : '日'),
+                ...(C.duo ? { color: wordVia(item) === 'zh' ? C.accent2Text : C.accentText, borderColor: wordVia(item) === 'zh' ? C.accent2Text : C.accentText } : {}) } }, wordVia(item) === 'zh' ? '中' : '日'),
             // Active-deck toggle - hidden for mastered words (reset to re-add)
             isMastered
               ? React.createElement('div', { title:'Mastered (reset to add back to active set)',
@@ -6212,7 +6259,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     goalX.current = null;
     if (curWord.current && curWord.current !== el) curWord.current.classList.remove('tw-cur');
     curWord.current = el; el.classList.add('tw-cur');
-    document.body.style.setProperty('--tw-cur', C.accent2);
+    document.body.style.setProperty('--tw-cur', C.accent2Text);
   };
   const wideBoxRef = React.useRef(null); wideBoxRef.current = wideBox;
   // The chapter's own reader (not the notes list, not a reader inside a pop-up) is the one
@@ -6733,11 +6780,11 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
       .map(x => x.it);
     const sortHalf = (key, icon, title) => React.createElement('button', { key, title, onClick: () => setLibSort(key),
       style: { border: 'none', cursor: 'pointer', padding: '4px 9px', display: 'inline-flex', alignItems: 'center',
-        background: libSort === key ? `color-mix(in srgb, ${C.accent} 22%, transparent)` : 'transparent',
-        color: libSort === key ? C.accent : C.muted } }, icon);
+        background: libSort === key ? `color-mix(in srgb, ${C.accentText} 22%, transparent)` : 'transparent',
+        color: libSort === key ? C.accentText : C.muted } }, icon);
     const chip = (label, on, onClick) => React.createElement('button', { key: label, onClick,
       style: { background: on ? C.accent : C.card, color: on ? bestText(C.accent) : C.muted,
-        border: `1px solid ${on ? C.accent : C.line}`, borderRadius: 999, padding: '4px 10px',
+        border: `1px solid ${on ? C.accentText : C.line}`, borderRadius: 999, padding: '4px 10px',
         fontSize: 11, cursor: 'pointer' } }, label);
     return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
       backLink(() => setView('read')),
@@ -6840,10 +6887,10 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
             backLink(() => setView('library')),
             React.createElement('div', { style: { display: 'flex', gap: 16, alignItems: 'center' } },
               React.createElement('button', { onClick: () => onStudyFromText && onStudyFromText(openItem.text),
-                style: { background: 'none', border: 'none', color: C.accent, fontSize: 13, fontWeight: 600,
+                style: { background: 'none', border: 'none', color: C.accentText, fontSize: 13, fontWeight: 600,
                   cursor: 'pointer', padding: 0 } }, 'Study'),
               React.createElement('button', { onClick: () => setShowExport(true),
-                style: { background: 'none', border: 'none', color: C.accent, fontSize: 13, fontWeight: 600,
+                style: { background: 'none', border: 'none', color: C.accentText, fontSize: 13, fontWeight: 600,
                   cursor: 'pointer', padding: 0 } }, 'Export'),
               React.createElement('button', { onClick: startEdit,
                 style: { background: 'none', border: 'none', color: C.muted, fontSize: 13,
@@ -8316,9 +8363,9 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       side: (() => {
         const btns = [
           (own != null && !always) && React.createElement('button', { key: 'own', onClick: () => toggleOwn(i), title: ownOpen[i] ? 'Hide translation' : 'Show translation',
-            style: { ...sideBtn, color: ownOpen[i] ? C.accent : C.ink } }, arrow(ownOpen[i])),
+            style: { ...sideBtn, color: ownOpen[i] ? C.accentText : C.ink } }, arrow(ownOpen[i])),
           (offerMtl && !mtlAlways) && React.createElement('button', { key: 'mtl', onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide machine translation' : (saved ? 'Show machine translation' : 'Machine-translate this paragraph'),
-            style: { ...sideBtn, color: tlOpen[i] ? C.accent : (saved ? C.gold : C.muted), opacity: (tlOpen[i] || saved) ? 1 : 0.6 } },
+            style: { ...sideBtn, color: tlOpen[i] ? C.accentText : (saved ? C.gold : C.muted), opacity: (tlOpen[i] || saved) ? 1 : 0.6 } },
             arrow(tlOpen[i], '»')),
           // Notes (when "Show annotations" is on): coloured when this paragraph has one.
           (book.showNotes && !notesOnly) && React.createElement('button', { key: 'note', onClick: () => setNoteEdit({ i, text: noteText }), title: noteText ? 'Open note' : 'Add a note',
@@ -8352,7 +8399,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
             ? React.createElement('div', { key: 'ed' },
                 React.createElement('textarea', { className: 'tl-edit', value: tlEdit.text, autoFocus: true, rows: Math.max(2, Math.min(12, Math.ceil((tlEdit.text || '').length / 48))),
                   onChange: e => setTlEdit({ i, text: e.target.value }),
-                  style: { width: '100%', boxSizing: 'border-box', fontSize: 14, lineHeight: 1.6, color: C.ink, background: C.paper, border: `1px solid ${C.accent}`, borderRadius: 6,
+                  style: { width: '100%', boxSizing: 'border-box', fontSize: 14, lineHeight: 1.6, color: C.ink, background: C.paper, border: `1px solid ${C.accentText}`, borderRadius: 6,
                     padding: '6px 8px', outline: 'none', resize: 'vertical', fontFamily: 'inherit', display: 'block', textAlign: 'left' } }),
                 React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', marginTop: 6 } },
                   React.createElement('button', { onClick: () => setTlEdit(null), style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 6, padding: '5px 12px', fontSize: 12, cursor: 'pointer', color: C.muted } }, 'Cancel'),
@@ -8374,8 +8421,8 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
           style: { marginTop: (showOwn || showMtl) ? 8 : 0, background: C.paperDark, color: C.ink, borderRadius: 8, padding: '8px 10px', cursor: 'pointer', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', textAlign: 'left', hyphens: 'manual', WebkitHyphens: 'manual' } },
           noteText,
           noteOpen === i && React.createElement('div', { style: { marginTop: 6, display: 'flex', gap: 14 } },
-            React.createElement('button', { onClick: (e) => { e.stopPropagation(); setNoteEdit({ i, text: noteText, edit: true }); }, style: { ...tinyLink, color: C.accent, fontSize: 12 } }, 'Edit'),
-            React.createElement('button', { onClick: (e) => { e.stopPropagation(); onGoPara && onGoPara(i); }, style: { ...tinyLink, color: C.accent, fontSize: 12 } }, 'Go to paragraph'))))
+            React.createElement('button', { onClick: (e) => { e.stopPropagation(); setNoteEdit({ i, text: noteText, edit: true }); }, style: { ...tinyLink, color: C.accentText, fontSize: 12 } }, 'Edit'),
+            React.createElement('button', { onClick: (e) => { e.stopPropagation(); onGoPara && onGoPara(i); }, style: { ...tinyLink, color: C.accentText, fontSize: 12 } }, 'Go to paragraph'))))
     };
   };
   // Go to the remembered paragraph (or the top of a chapter opened fresh).
@@ -9141,18 +9188,18 @@ function BooksMode({ readerProps, onStudyFromText }) {
         `Getting translations from your other devices… ${syncing.done} of ${syncing.total} chapters`),
       book.unsynced && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } },
         'Saved on this device only. ',
-        React.createElement('span', { onClick: () => !busy && retrySync(book), style: { color: C.accent, fontWeight: 600, cursor: 'pointer' } }, 'Upload again')),
+        React.createElement('span', { onClick: () => !busy && retrySync(book), style: { color: C.accentText, fontWeight: 600, cursor: 'pointer' } }, 'Upload again')),
       !bookEdit && note,
       // Continue where you stopped (or start the book): a row of its own above the chapters.
       (() => {
         const c = (last && last.ch < book.chapters.length) ? last.ch : 0;
         return React.createElement('div', { onClick: () => last ? openChapter(book, c, true) : openChapter(book, 0),
-          style: { background: C.card, border: `1px solid ${C.accent}`, borderRadius: 8, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
-          React.createElement('div', { style: { fontSize: 13, fontWeight: 600, color: C.accent, flexShrink: 0 } }, last ? 'Continue' : 'Start reading'),
+          style: { background: C.card, border: `1px solid ${C.accentText}`, borderRadius: 8, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' } },
+          React.createElement('div', { style: { fontSize: 13, fontWeight: 600, color: C.accentText, flexShrink: 0 } }, last ? 'Continue' : 'Start reading'),
           React.createElement('div', { style: { flex: 1 } }),
           React.createElement('div', { style: { fontSize: 11, color: C.muted, flexShrink: 0 } }, c + 1),
           React.createElement('div', { style: { minWidth: 0, fontSize: 14, color: C.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, book.chapters[c]),
-          React.createElement('div', { style: { fontSize: 15, color: C.accent, flexShrink: 0, lineHeight: 1 } }, '›'));
+          React.createElement('div', { style: { fontSize: 15, color: C.accentText, flexShrink: 0, lineHeight: 1 } }, '›'));
       })(),
       React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
         book.chapters.map((title, i) => {
@@ -9334,7 +9381,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
             return React.createElement('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr 1.35fr 1fr', gap: 6, marginTop: 16 } },
               b4('Save', C.correct, () => saveBookEdit(book), !canSave),
               b4('Organise', C.gold, () => openOrganise(book, 'book'), !canOrg),
-              b4('Change image', C.accent, () => coverFileRef.current && coverFileRef.current.click()),
+              b4('Change image', C.accentText, () => coverFileRef.current && coverFileRef.current.click()),
               b4('Delete', C.wrong, () => removeBook(book)));
           })()
         )
@@ -9485,8 +9532,8 @@ function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search
               const on = lang === k;
               return React.createElement('button', { key:k, onClick:()=>setWordsLang(on ? 'all' : k),
                 title: k === 'ja' ? 'Japanese words only' : 'Chinese words only',
-                style:{ background: on ? (k === 'zh' ? C.accent2 : C.accent) : C.card, color: on ? bestText(k === 'zh' ? C.accent2 : C.accent) : (C.duo && k === 'zh' ? C.accent2 : C.muted),
-                  border:`1px solid ${(on || (C.duo && k === 'zh')) ? (k === 'zh' ? C.accent2 : C.accent) : C.line}`, borderRadius:6, padding:'5px 10px', fontSize:12,
+                style:{ background: on ? (k === 'zh' ? C.accent2 : C.accent) : C.card, color: on ? bestText(k === 'zh' ? C.accent2 : C.accentText) : (C.duo && k === 'zh' ? C.accent2Text : C.muted),
+                  border:`1px solid ${(on || (C.duo && k === 'zh')) ? (k === 'zh' ? C.accent2 : C.accentText) : C.line}`, borderRadius:6, padding:'5px 10px', fontSize:12,
                   fontWeight: on ? 600 : 400, cursor:'pointer' } }, label);
             }))
         ),
@@ -9512,7 +9559,7 @@ function KanjiMode({ items, zhWords, onTapWord, onEditWord, onPopupKanji, search
   // Grid of all kanji
   const grid = React.createElement('div', { style:{ display:'flex', flexDirection:'column', gap:16 } },
     returnTo && React.createElement('button', { onClick: onReturn,
-      style: { background: 'none', border: 'none', color: C.accent, fontSize: 13, fontWeight: 600,
+      style: { background: 'none', border: 'none', color: C.accentText, fontSize: 13, fontWeight: 600,
         cursor: 'pointer', padding: 0, alignSelf: 'flex-start' } }, '← Back to text'),
     React.createElement('div', { style:{ position:'relative' } },
       React.createElement('input', { value:search, onChange:e=>setSearch(e.target.value),
@@ -9580,8 +9627,8 @@ function KanjiSideCard({ char, kanjiMap, zhKanjiMap, cedReady, onEditWord, onTap
             const on = lang === k;
             return React.createElement('button', { key:k, onClick:()=>setWordsLang(on ? 'all' : k),
               title: k === 'ja' ? 'Japanese words only' : 'Chinese words only',
-              style:{ background: on ? (k === 'zh' ? C.accent2 : C.accent) : C.card, color: on ? bestText(k === 'zh' ? C.accent2 : C.accent) : (C.duo && k === 'zh' ? C.accent2 : C.muted),
-                border:`1px solid ${(on || (C.duo && k === 'zh')) ? (k === 'zh' ? C.accent2 : C.accent) : C.line}`, borderRadius:6, padding:'5px 10px', fontSize:12,
+              style:{ background: on ? (k === 'zh' ? C.accent2 : C.accent) : C.card, color: on ? bestText(k === 'zh' ? C.accent2 : C.accentText) : (C.duo && k === 'zh' ? C.accent2Text : C.muted),
+                border:`1px solid ${(on || (C.duo && k === 'zh')) ? (k === 'zh' ? C.accent2 : C.accentText) : C.line}`, borderRadius:6, padding:'5px 10px', fontSize:12,
                 fontWeight: on ? 600 : 400, cursor:'pointer' } }, label);
           }))
       ),
@@ -10728,7 +10775,7 @@ function App() {
           padding:'12px 14px', borderRadius:8, wordBreak:'break-all', color:C.ink, marginBottom:12 } }, welcomeId),
         React.createElement('div', { style:{ display:'flex', gap:10 } },
           React.createElement('button', { onClick:()=>{ navigator.clipboard && navigator.clipboard.writeText(welcomeId).catch(()=>{}); },
-            style:{ ...btn(C.card, C.accent), border:`1px solid ${C.accent}`, flex:1 } }, 'Copy'),
+            style:{ ...btn(C.card, C.accentText), border:`1px solid ${C.accentText}`, flex:1 } }, 'Copy'),
           React.createElement('button', { onClick:()=>setWelcomeId(null),
             style:{ ...btn(C.accent, 'white'), flex:1 } }, 'I’ve saved it')
         )
@@ -10891,7 +10938,7 @@ function SplitShell() {
   return React.createElement('div', { ref: boxRef, style: { position: 'fixed', inset: 0, display: 'flex', background: C.paper } },
     frame(1, { flex: 1 }),
     React.createElement('div', { onPointerDown: (e) => { e.preventDefault(); setDrag(true); }, title: 'Drag to resize',
-      style: { width: 7, flex: 'none', cursor: 'col-resize', background: drag ? C.accent : C.line, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+      style: { width: 7, flex: 'none', cursor: 'col-resize', background: drag ? C.accentText : C.line, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
       React.createElement('div', { style: { width: 3, height: 34, borderRadius: 2, background: drag ? C.paper : C.muted, opacity: 0.7 } })),
     frame(2, { flex: 'none', width: `max(${MIN_SIDE}px, ${(share * 100).toFixed(2)}%)` }),
     // While dragging, a sheet over both panes so the pointer is not lost to them.
