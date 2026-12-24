@@ -877,6 +877,7 @@ function paletteFor(name) {
   if (!r.wordDeck) r.wordDeck = r.gold;
   if (!r.wordInList) r.wordInList = r.muted;   // (in your list, never studied)
   if (!r.panel) r.panel = r.paper;             // (word pop-up, word strip, note and ? panels)
+  if (!r.quiet) r.quiet = r.line;              // (quiet buttons: Cancel, a main button that has nothing to do)
   if (!r.wordMastered) r.wordMastered = r.correct;
   if (!r.wordMasteredZh) r.wordMasteredZh = q.wordMastered || r.correctZh;
   return r;
@@ -892,7 +893,7 @@ const SAVED_ACTIVE_KEY = "kanji-saved-theme-active";
 const CUSTOM_GROUPS = [
   ['Backgrounds', [['page', 'App background'], ['header', 'Top bar'], ['card', 'Cards', 'texts, word rows, tiles, small buttons'],
     ['panel', 'Pop-ups and panels', 'word pop-up, strip, notes'], ['paper', 'Sheets', 'word sheet, Settings, dialogs']]],
-  ['Buttons', [['accent', 'Main buttons', '日本語, Add word, Add to my words']]],
+  ['Buttons', [['accent', 'Main buttons', '日本語, Add word, Add to my words'], ['quiet', 'Quiet buttons', 'Cancel, Already in your words, Process when empty']]],
   ['Writing', [['ink', 'Normal text'], ['muted', 'Small text', 'translations, readings'], ['accentText', 'Highlights', 'pinyin, labels, outlines']]],
   // (In my list / Mastered: the word's colour in reading text, and its row on the Words tab.)
   ['Words', [['wordDeck', 'In my list', 'in texts, and its row on Words'], ['wordMastered', 'Mastered', 'in texts, and its row on Words'], ['wordPick', 'Picked word', 'behind the word while its pop-up is open']]],
@@ -902,13 +903,27 @@ const isHex6 = (h) => typeof h === 'string' && /^#[0-9a-f]{6}$/i.test(h);
 function customCombo(name) { return name === 'custom' ? loadCustomBase() + '|' + loadCustomTone() : (name === 'dark' ? 'dark' : 'light'); }
 function customOn() { try { return localStorage.getItem(CUSTOM_ON_KEY) === 'on'; } catch (e) { return false; } }
 function customAll() { try { const v = JSON.parse(localStorage.getItem(CUSTOM_COLORS_KEY) || '{}'); return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; } catch (e) { return {}; } }
+// While a saved theme is in use, the switch and the colours are that theme's own: they are read
+// from it and written to it, and never touch the colours of the plain (unsaved) look.
+function savedGet() { const id = savedActive(); if (!id) return null; return savedLoad().find(x => x.id === id) || null; }
+function savedPatch(fn) { const id = savedActive(), list = savedLoad(), i = list.findIndex(x => x.id === id); if (i < 0) return false; list[i] = fn({ ...list[i] }); savedStore(list); return true; }
+function customIsOn() { const sv = savedGet(); return sv ? !!sv.on : customOn(); }
+function customNow(name) { const sv = savedGet(); return sv ? (sv.colors || {}) : (customAll()[customCombo(name)] || {}); }
+function customSwitch(on) {
+  if (savedGet()) { savedPatch(sv => ({ ...sv, on: !!on })); return; }
+  try { localStorage.setItem(CUSTOM_ON_KEY, on ? 'on' : 'off'); } catch (e) {}
+}
 function customSet(name, key, hex) {
-  const all = customAll(), k = customCombo(name), cur = { ...(all[k] || {}) };
-  if (isHex6(hex)) cur[key] = hex.toLowerCase(); else delete cur[key];
+  const put = (cur) => { const c = { ...(cur || {}) }; if (isHex6(hex)) c[key] = hex.toLowerCase(); else delete c[key]; return c; };
+  if (savedGet()) { savedPatch(sv => ({ ...sv, colors: put(sv.colors) })); return; }
+  const all = customAll(), k = customCombo(name), cur = put(all[k]);
   if (Object.keys(cur).length) all[k] = cur; else delete all[k];
   try { localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(all)); } catch (e) {}
 }
-function customClear(name) { const all = customAll(); delete all[customCombo(name)]; try { localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(all)); } catch (e) {} }
+function customClear(name) {
+  if (savedGet()) { savedPatch(sv => ({ ...sv, colors: {} })); return; }
+  const all = customAll(); delete all[customCombo(name)]; try { localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(all)); } catch (e) {}
+}
 // A theme value as a plain colour (some are CSS variables in Pastel on Hazy / Dusty: there,
 // the value they have on a card).
 function themeHex(t, v) {
@@ -936,7 +951,7 @@ function applyCustomColors(r, ov0) {
   if (isHex6(ov.wordMastered)) ov.softGreen = ov.wordMastered;
   const t = { ...r }, has = (k) => isHex6(ov[k]);
   let css = '';
-  ['page', 'header', 'card', 'panel', 'paper', 'muted', 'softGold', 'wrong'].forEach(k => { if (has(k)) t[k] = ov[k]; });
+  ['page', 'header', 'card', 'panel', 'paper', 'muted', 'softGold', 'wrong', 'quiet'].forEach(k => { if (has(k)) t[k] = ov[k]; });
   // (Where words in your list sit on a plain card, they follow the card you picked.)
   if (has('card') && !has('softGold') && r.softGold === r.card) t.softGold = ov.card;
   if (has('accent')) { if (!r.duo && r.accent2 === r.accent) t.accent2 = ov.accent; t.accent = ov.accent; }
@@ -972,8 +987,8 @@ function applyCustomColors(r, ov0) {
 }
 function themeFor(name) {
   const r = paletteFor(name);
-  if (!customOn()) return r;
-  const ov = customAll()[customCombo(name)];
+  if (!customIsOn()) return r;
+  const ov = customNow(name);
   return (ov && Object.keys(ov).length) ? applyCustomColors(r, ov) : r;
 }
 // Saved themes: the colour, mode, tone and custom colours together, shown as a starred circle
@@ -985,14 +1000,31 @@ function savedLeave() { try { localStorage.removeItem(SAVED_ACTIVE_KEY); } catch
 function savedSnapshot() {
   const theme = loadTheme();
   return { theme, accent: theme === 'custom' ? loadCustomAccent() : paletteFor(theme).accent, base: loadCustomBase(), tone: loadCustomTone(),
-    on: customOn(), colors: { ...(customAll()[customCombo(theme)] || {}) } };
+    on: customIsOn(), colors: { ...customNow(theme) } };
 }
+// Save the look as a new theme. Custom colours made on the plain look move into it, so the
+// plain colours go back to having none.
+function savedCreate() {
+  const wasPlain = !savedGet(), theme = loadTheme(), id = 't' + Date.now().toString(36);
+  savedStore([...savedLoad(), { id, ...savedSnapshot() }]);
+  if (wasPlain) { const all = customAll(); delete all[customCombo(theme)]; try { localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(all)); localStorage.setItem(CUSTOM_ON_KEY, 'off'); } catch (e) {} }
+  try { localStorage.setItem(SAVED_ACTIVE_KEY, id); } catch (e) {}
+}
+// The colour, mode or tone changed while a saved theme is in use: it remembers that.
 function savedTouch() {
-  const id = savedActive(); if (!id) return;
-  const list = savedLoad(), i = list.findIndex(x => x.id === id);
-  if (i < 0) { savedLeave(); return; }
-  list[i] = { id, ...savedSnapshot() }; savedStore(list);
+  if (!savedActive()) return;
+  const theme = loadTheme();
+  if (!savedPatch(sv => ({ ...sv, theme, accent: theme === 'custom' ? loadCustomAccent() : paletteFor(theme).accent, base: loadCustomBase(), tone: loadCustomTone() }))) savedLeave();
 }
+// (Once: themes saved before a saved theme kept its own colours had left a copy of them on
+// the plain look. That copy is removed.)
+(function () { try {
+  if (localStorage.getItem('kanji-custom-migr-1')) return; localStorage.setItem('kanji-custom-migr-1', '1');
+  const all = customAll(); let hit = false;
+  savedLoad().forEach(sv => { const k = sv.theme === 'custom' ? sv.base + '|' + sv.tone : (sv.theme === 'dark' ? 'dark' : 'light');
+    if (all[k] && JSON.stringify(all[k]) === JSON.stringify(sv.colors || {})) { delete all[k]; hit = true; } });
+  if (hit) { localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(all)); localStorage.setItem(CUSTOM_ON_KEY, 'off'); }
+} catch (e) {} })();
 
 // Pastel on Hazy / Dusty has light cards on a dark page, so the same text colour cannot
 // serve both. There, the text colours are CSS variables: light by default (text straight on
@@ -3398,7 +3430,7 @@ function WordPopup({ token, onClose, onAdd, existing }) {
         React.createElement('button', {
           onClick: (alreadyHave || added || loading) ? undefined : doAdd,
           disabled: alreadyHave || added || loading,
-          style: { ...btn((alreadyHave || added || loading) ? C.line : C.accent, 'white'), flex: 1, minWidth: 0, ...(wide ? { flex: '0 0 auto', padding: '8px 14px', fontSize: 13 } : {}) }
+          style: { ...btn((alreadyHave || added || loading) ? C.quiet : C.accent, 'white'), flex: 1, minWidth: 0, ...(wide ? { flex: '0 0 auto', padding: '8px 14px', fontSize: 13 } : {}) }
         }, addLabel),
         React.createElement(MasterCheck, { item: (existing || []).find(w => w.word === lookup) })
       );
@@ -3873,7 +3905,7 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
           React.createElement('button', {
             onClick: (alreadyHave || added) ? undefined : () => { _zhSave.add({ word: entry.simp, reading: entry.pinyin, meanings: entry.defs, src: entry.src || null }); setAdded(true); },
             disabled: alreadyHave || added,
-            style: { ...btn((alreadyHave || added) ? C.line : C.accent2, 'white'), flex: 1, minWidth: 0, ...(wide ? { flex: '0 0 auto', padding: '8px 14px', fontSize: 13 } : {}) } },
+            style: { ...btn((alreadyHave || added) ? C.quiet : C.accent2, 'white'), flex: 1, minWidth: 0, ...(wide ? { flex: '0 0 auto', padding: '8px 14px', fontSize: 13 } : {}) } },
             label),
           React.createElement(MasterCheck, { item: (_zhSave.list || []).find(x => x.word === entry.simp) })
         );
@@ -4770,7 +4802,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
                   fontSize:14, outline:'none', boxSizing:'border-box', color:C.ink, background:C.card, marginBottom:10 } }),
               React.createElement('div', { style:{ display:'flex', gap:8 } },
                 React.createElement('button', { onClick:cancelEditSentence,
-                  style:{ ...btn(C.line, C.ink), padding:'8px 12px' } }, 'Cancel'),
+                  style:{ ...btn(C.quiet, C.ink), padding:'8px 12px' } }, 'Cancel'),
                 React.createElement('button', { onClick:saveEditSentence, disabled:!editJa.trim(),
                   style:{ ...btn(editJa.trim()?SA:C.line, 'white'), padding:'8px 12px' } }, 'Save')
               )
@@ -4813,7 +4845,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
               fontSize:14, outline:'none', boxSizing:'border-box', color:C.ink, background:C.card, marginBottom:10 } }),
           React.createElement('div', { style:{ display:'flex', gap:8 } },
             React.createElement('button', { onClick:()=>{ setAddingSentence(false); setNewJa(''); setNewEn(''); },
-              style:{ ...btn(C.line, C.ink), padding:'8px 12px' } }, 'Cancel'),
+              style:{ ...btn(C.quiet, C.ink), padding:'8px 12px' } }, 'Cancel'),
             React.createElement('button', { onClick:addSentence, disabled:!newJa.trim(),
               style:{ ...btn(newJa.trim()?SA:C.line, 'white'), padding:'8px 12px' } }, 'Add sentence')
           )
@@ -4874,7 +4906,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
     React.createElement('div', { key:'smgr', style:{ marginBottom:14 } }, renderSentences(false)),
     error && React.createElement('div', { style:{ color:C.wrong, fontSize:12, marginBottom:12 } }, error),
     React.createElement('div', { style:{ display:'flex', gap:10 } },
-      React.createElement('button', { onClick: isEdit ? () => setEditingFields(false) : onClose, style:btn(C.line, C.ink) }, isEdit ? 'Back' : 'Cancel'),
+      React.createElement('button', { onClick: isEdit ? () => setEditingFields(false) : onClose, style:btn(C.quiet, C.ink) }, isEdit ? 'Back' : 'Cancel'),
       React.createElement('button', { onClick:submit, style:btn(SA,'white') }, isEdit ? 'Save changes' : 'Add word')
     )
   );
@@ -4985,13 +5017,13 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
               boxShadow: on ? `0 0 0 1.5px ${bestText(C.accent)}` : 'none' } })); })));
   // Saved themes (starred circles) and Customise colours.
   const savedList = savedLoad(), savedNow = savedActive();
-  const saveTheme = () => { const id = 't' + Date.now().toString(36); savedStore([...savedLoad(), { id, ...savedSnapshot() }]); try { localStorage.setItem(SAVED_ACTIVE_KEY, id); } catch (e) {} onCustomChanged(); };
+  const saveTheme = () => { savedCreate(); onCustomChanged(); };
   const deleteSaved = (id) => { savedStore(savedLoad().filter(x => x.id !== id)); if (savedActive() === id) savedLeave(); onCustomChanged(); };
   const starSvg = (hex) => React.createElement('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': true, style: { display: 'block' } },
     React.createElement('path', { d: 'M12 1.9l3 6.3 6.8.9-5 4.7 1.3 6.8-6.1-3.4-6.1 3.4 1.3-6.8-5-4.7 6.8-.9z', fill: bestText(hex) }));
   // (Placed over the whole circle and centred there, not left to the button's own layout.)
   const starIn = (hex) => React.createElement('span', { style: { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' } }, starSvg(hex));
-  const custOn = customOn(), custBase = paletteFor(theme), custNow = customAll()[customCombo(theme)] || {};
+  const custOn = customIsOn(), custBase = paletteFor(theme), custNow = customNow(theme);
   const custRow = ([key, name, sub], i) => {
     const set = custNow[key], shown = set || customShown(custBase, key);
     return React.createElement('div', { key, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` } },
@@ -5016,7 +5048,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
           fontSize: 14, lineHeight: 1.35, fontWeight: 600, color: C.ink } },
         'Customise colours',
         custOn && React.createElement('span', { 'aria-hidden': true, style: { fontSize: 11, color: C.muted } }, custOpen ? '▾' : '▸')),
-      React.createElement('button', { onClick: () => { try { localStorage.setItem(CUSTOM_ON_KEY, custOn ? 'off' : 'on'); } catch (e) {} if (!custOn) setCustOpen(true); onCustomChanged(); },
+      React.createElement('button', { onClick: () => { customSwitch(!custOn); if (!custOn) setCustOpen(true); onCustomChanged(); },
         'aria-label': 'Customise colours', 'aria-pressed': custOn,
         style: { flexShrink: 0, width: 34, height: 20, borderRadius: 999, border: 'none', padding: 0, cursor: 'pointer',
           background: custOn ? C.accentText : C.line, position: 'relative', transition: 'background .15s' } },
@@ -5135,7 +5167,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
         fontSize: 13, fontFamily: 'monospace', outline: 'none', boxSizing: 'border-box', marginBottom: 10, color: C.ink, background: C.card }
     }),
     React.createElement('button', { onClick: apply, disabled: !input.trim(),
-      style: { ...btn(input.trim() ? C.accent : C.line, 'white'), flex: 'unset', width: '100%', marginBottom: 28 }
+      style: { ...btn(input.trim() ? C.accent : C.quiet, 'white'), flex: 'unset', width: '100%', marginBottom: 28 }
     }, 'Switch to this account')
   );
 
@@ -6877,7 +6909,7 @@ function ReadSaveDialog({ topics, initial, onCancel, onSave }) {
         React.createElement('button', { onClick: onCancel,
           style: { ...btn(C.card, C.ink), border: `1px solid ${C.line}`, flex: 1 } }, 'Cancel'),
         React.createElement('button', { onClick: () => canSave && onSave({ title: title.trim(), topic: finalTopic }),
-          disabled: !canSave, style: { ...btn(canSave ? C.accent : C.line, 'white'), flex: 1 } }, 'Save')
+          disabled: !canSave, style: { ...btn(canSave ? C.accent : C.quiet, 'white'), flex: 1 } }, 'Save')
       )
     )
   );
@@ -7259,7 +7291,7 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
     }),
     React.createElement('button', {
       onClick: process, disabled: !raw.trim(),
-      style: { ...btn(raw.trim() ? C.accent : C.line, 'white'), flex: 'unset', width: '100%' }
+      style: { ...btn(raw.trim() ? C.accent : C.quiet, 'white'), flex: 'unset', width: '100%' }
     }, 'Process'),
     React.createElement('div', { style: { display: 'flex', gap: 18, justifyContent: 'center' } },
       React.createElement('div', { onClick: () => setView('history'),
@@ -10311,16 +10343,10 @@ function App() {
     applyTheme('custom'); setTheme('custom'); savedTouch();
   };
   // A custom colour, the switch, or the list of saved themes changed: repaint.
-  const customChanged = () => { applyTheme(loadTheme()); savedTouch(); setCustomVer(v => v + 1); };
+  const customChanged = () => { applyTheme(loadTheme()); setCustomVer(v => v + 1); };
   // Put a saved theme back: its colour, mode, tone and custom colours.
   const loadSavedTheme = (sv) => {
-    try {
-      localStorage.setItem(SAVED_ACTIVE_KEY, sv.id);
-      localStorage.setItem(CUSTOM_ON_KEY, sv.on ? 'on' : 'off');
-      const all = customAll(), k = sv.theme === 'custom' ? sv.base + '|' + sv.tone : (sv.theme === 'dark' ? 'dark' : 'light');
-      if (sv.colors && Object.keys(sv.colors).length) all[k] = { ...sv.colors }; else delete all[k];
-      localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(all));
-    } catch (e) {}
+    try { localStorage.setItem(SAVED_ACTIVE_KEY, sv.id); } catch (e) {}
     if (sv.theme === 'custom') setCustomColors(sv.accent, sv.base, sv.tone); else setThemeMode(sv.theme === 'dark' ? 'dark' : 'light');
     setCustomVer(v => v + 1);
   };
