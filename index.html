@@ -110,6 +110,7 @@
         var base = localStorage.getItem('kanji-custom-base') || 'dark';
         if (base === 'light') { header = '#2e1a3e'; paper = '#f7f4ee'; }
         else if (base === 'black') { header = '#000000'; paper = '#000000'; }
+        else if (base === 'hazy' || base === 'dusty') { header = '#27272b'; paper = '#3b3b40'; }
         else { header = '#1a1320'; paper = '#1a1320'; }
       } else { header = '#2e1a3e'; paper = '#f7f4ee'; }
       document.body.style.background = paper;
@@ -530,7 +531,44 @@ function deriveDuo(accentHex, base, tone) {
     accent2: (() => { const a = rgbToHsl(hexToRgb(t2.accent)); return shown(a.h, a.s, a.l); })(), labelC: second,
     labelJ: grey ? t.muted : shown(h, Math.max(g.s, 35), g.l) };
 }
+// Hazy and Dusty: two modes between Light and Dark, with light text on a mid-dark page.
+// Hazy's page is a clear tint of your colour, with bright text and strong lines (more
+// contrast); Dusty's is your colour with nearly all the colour taken out. Each takes the
+// chosen tone as Dark draws it, then lifts the surfaces, and lightens the accents until
+// they read on the lighter cards.
+function deriveMid(accentHex, base, tone) {
+  const t = { ...deriveTheme(accentHex, 'dark', tone) };
+  const rgb = hexToRgb(accentHex) || hexToRgb('#6b4a8f'), { h, s } = rgbToHsl(rgb);
+  const grey = s < 8, hz = base === 'hazy', k = grey ? 0 : 11;
+  const satF = 0.35 + (Math.max(0, Math.min(100, s)) / 100) * 1.35;
+  const S = (b, lo, hi) => grey ? 0 : Math.max(lo, Math.min(hi, b * satF));
+  const sat = (b, lo, hi) => hz ? S(b, lo, hi) : k;
+  t.paper = hslToHex(h, sat(24, 6, 36), hz ? 22 : 24);
+  t.card = hslToHex(h, sat(24, 6, 36), 31);
+  t.paperDark = t.card;
+  t.line = hslToHex(h, sat(24, 10, 38), hz ? 50 : 46);
+  t.ink = hz ? hslToHex(h, S(20, 8, 30), 97) : hslToHex(h, Math.min(k + 4, 12), 95);
+  t.muted = hz ? hslToHex(h, S(16, 8, 28), 80) : hslToHex(h, k, 74);
+  const relit = (key, L, cap) => { const c = hexToRgb(t[key]); if (!c) return; const x = rgbToHsl(c); t[key] = hslToHex(x.h, cap == null ? x.s : Math.min(x.s, cap), L); };
+  relit('header', hz ? 15 : 16, hz ? 62 : 12);
+  relit('softGreen', hz ? 42 : 38); relit('softGreenBright', hz ? 48 : 44); relit('softRed', hz ? 40 : 36);
+  if (t.softGreenZh) relit('softGreenZh', hz ? 42 : 38);
+  const lum = (hex) => { const c = hexToRgb(hex), f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const lift = (key, need) => { const c = t[key] && hexToRgb(t[key]); if (!c) return; const x = rgbToHsl(c); let L = x.l;
+    for (let i = 0; i < 50 && L < 94 && (L < 40 || ratio(hslToHex(x.h, x.s, L), t.card) < need); i++) L += 2;
+    t[key] = hslToHex(x.h, x.s, L); };
+  ['accent', 'gold', 'correct', 'accent2', 'labelC', 'labelJ', 'correctZh'].forEach(key => lift(key, 3.2));
+  lift('wrong', 2.6);
+  // The tinted rows (mastered, wrong) carry the page's text: a yellow or green tint is
+  // darkened until that text reads on it.
+  ['softGreen', 'softGreenBright', 'softRed', 'softGreenZh'].forEach(key => { const c = t[key] && hexToRgb(t[key]); if (!c) return; const x = rgbToHsl(c); let L = x.l;
+    for (let i = 0; i < 20 && L > 24 && ratio(t.ink, hslToHex(x.h, x.s, L)) < 4.5; i++) L -= 2;
+    t[key] = hslToHex(x.h, x.s, L); });
+  return t;
+}
 function deriveTheme(accentHex, base, tone) {
+  if (base === 'hazy' || base === 'dusty') return deriveMid(accentHex, base, tone);
   if (tone === 'pastel' || tone === 'goth') return deriveTone(accentHex, base, tone);
   if (tone === 'contrast' || tone === 'prism') return deriveDuo(accentHex, base, tone);
   const rgb = hexToRgb(accentHex) || hexToRgb('#6b4a8f');
@@ -611,7 +649,7 @@ function deriveTheme(accentHex, base, tone) {
 
 const THEME_KEY = "kanji-theme";           // 'light' | 'dark' | 'custom'
 const CUSTOM_ACCENT_KEY = "kanji-custom-accent";
-const CUSTOM_BASE_KEY = "kanji-custom-base"; // 'light' | 'dark'
+const CUSTOM_BASE_KEY = "kanji-custom-base"; // 'light' | 'dusty' | 'hazy' | 'dark' | 'black'
 const CUSTOM_TONE_KEY = "kanji-custom-tone"; // 'vibrant' (default) | 'pastel' | 'goth'
 const PALETTE_KEY = "kanji-custom-palette";  // user's saved accent swatches
 const MODE_KEY = "kanji-mode";
@@ -713,7 +751,7 @@ function loadTheme() {
   return (t === "dark" || t === "custom") ? t : "light";
 }
 function loadCustomAccent() { return localStorage.getItem(CUSTOM_ACCENT_KEY) || "#6b4a8f"; }
-function loadCustomBase() { const b = localStorage.getItem(CUSTOM_BASE_KEY); return (b === "light" || b === "black") ? b : "dark"; }
+function loadCustomBase() { const b = localStorage.getItem(CUSTOM_BASE_KEY); return (b === "light" || b === "black" || b === "hazy" || b === "dusty") ? b : "dark"; }
 function loadCustomTone() { const t = localStorage.getItem(CUSTOM_TONE_KEY); return (t === "pastel" || t === "goth" || t === "contrast" || t === "prism") ? t : "vibrant"; }
 let _toneNow = 'vibrant';                     // the tone of the colours now on screen
 function paletteFor(name) {
@@ -4744,7 +4782,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
           style: { ...btn(C.accent, 'white'), flex: 'unset', padding: '8px 14px' } }, 'Add')
       ),
       React.createElement('div', { style: { borderTop: `1px solid ${C.line}`, paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
-        themePill('Mode', [['light','Light'], ['dark','Dark'], ['black','Blackout']], customBase, (v) => onSetCustomColors(isCustom ? null : accentDraft, v)),
+        themePill('Mode', [['light','Light'], ['dusty','Dusty'], ['hazy','Hazy'], ['dark','Dark'], ['black','Blackout']], customBase, (v) => onSetCustomColors(isCustom ? null : accentDraft, v)),
         themePill('Tone', [['vibrant','Vibrant'], ['pastel','Pastel'], ['goth','Goth'], ['contrast','Contrast'], ['prism','Prism']], customTone, (v) => onSetCustomColors(isCustom ? null : accentDraft, null, v)))
     )
   );
