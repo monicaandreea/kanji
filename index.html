@@ -5058,9 +5058,14 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
       CUSTOM_GROUPS.map(([title, rows]) => React.createElement('div', { key: title, style: { marginTop: 8 } },
         React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.muted, marginBottom: 2 } }, title),
         rows.map(custRow))),
-      Object.keys(custNow).length > 0 && React.createElement('div', { style: { textAlign: 'right', marginTop: 8 } },
-        React.createElement('button', { onClick: () => { askConfirm('Reset all your custom colours for this mode and tone?', { confirmLabel: 'Reset' }).then(ok => { if (ok) { customClear(theme); onCustomChanged(); } }); },
-          style: { background: 'none', border: 'none', color: C.muted, cursor: 'pointer', fontSize: 12, fontWeight: 600, padding: '2px 4px' } }, 'Reset all'))));
+      // Reset all on the left, Save on the right: saving makes a starred circle of this look.
+      React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 12 } },
+        Object.keys(custNow).length > 0
+          ? React.createElement('button', { onClick: () => { askConfirm('Reset all your custom colours for this mode and tone?', { confirmLabel: 'Reset' }).then(ok => { if (ok) { customClear(theme); onCustomChanged(); } }); },
+              style: { background: 'none', border: 'none', color: C.muted, cursor: 'pointer', fontSize: 12, fontWeight: 600, padding: '2px 4px' } }, 'Reset all')
+          : React.createElement('span', null),
+        React.createElement('button', { onClick: saveTheme, title: 'Save this look as a theme',
+          style: { ...btn(C.accent, 'white'), flex: 'unset', padding: '8px 14px' } }, savedNow ? 'Save as new theme' : 'Save theme'))));
   const themeSelector = React.createElement('div', { style: { marginBottom: 28 } },
     React.createElement('div', { style: { fontSize: 14, fontWeight: 600, color: C.ink, marginBottom: 10 } }, 'Appearance'),
     React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14 } },
