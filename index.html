@@ -590,16 +590,18 @@ function deriveMid(accentHex, base, tone) {
     // In reading text: mastered words as dark as the top bar; words in your list (studied or
     // not) a vivid light tone, so they stand apart from the normal writing.
     t.wordMastered = t.header;
-    // Words in your list (studied or not) keep the normal writing colour and get the list
-    // row's tint behind them.
-    t.wordDeck = t.ink; t.wordInList = t.ink;
+    // Words in your list (studied or not): a vivid light tone, so they stand apart from the
+    // normal writing.
+    t.wordDeck = read(C2(gh, 100, 76), 3); t.wordInList = t.wordDeck;
     // Word pop-up, word strip, note and ? panels: the main button colour. (One step off in
     // blue, which cannot be seen, so the rules below can tell a panel from a button.)
     { const a = hexToRgb(t.accent), hx = (v) => ('0' + v.toString(16)).slice(-2);
       t.panel = '#' + hx(a.r) + hx(a.g) + hx(a.b < 255 ? a.b + 1 : a.b - 1);
       const R = (hex) => { const c = hexToRgb(hex); return 'rgb(' + c.r + ', ' + c.g + ', ' + c.b + ')'; };
       const P = '[style*="' + R(t.panel) + '"]';
-      t.themeCss = '.tw-l{background:' + t.softGold + ';border-radius:4px}'
+      // The word picked for the pop-up: the list row's tint behind it. (A mastered word is as dark
+      // as that tint, so while picked it is written in the normal colour.)
+      t.themeCss = 'body.wp-open .tw-cur{background:' + t.softGold + ' !important}body.wp-open .tw-cur.tw-m{color:' + t.ink + ' !important}'
         // a main button inside a panel would vanish: it takes the card colour there
         + P + ' [style*="background: ' + R(t.accent) + '"]{background:' + t.card + ' !important;border-color:' + t.line + ' !important}'
         + P + ' [style*="background: ' + R(t.card) + '"] [style*="background: ' + R(t.accent) + '"]{background:' + t.accent + ' !important;border-color:' + t.accent + ' !important}'
@@ -879,6 +881,100 @@ function paletteFor(name) {
   if (!r.wordMasteredZh) r.wordMasteredZh = q.wordMastered || r.correctZh;
   return r;
 }
+// -- Customise colours (Settings > Appearance) --------------------------------------------
+// Your own colour for any of the rows below, laid over what Mode and Tone give. Kept on this
+// device, one set per Mode + Tone (the original light and dark themes have one each). With
+// the switch off nothing here is used, and nothing is lost.
+const CUSTOM_ON_KEY = "kanji-custom-colors-on";
+const CUSTOM_COLORS_KEY = "kanji-custom-colors-v1";
+const SAVED_THEMES_KEY = "kanji-saved-themes-v1";
+const SAVED_ACTIVE_KEY = "kanji-saved-theme-active";
+const CUSTOM_GROUPS = [
+  ['Backgrounds', [['page', 'App background'], ['header', 'Top bar'], ['card', 'Cards', 'texts, word rows, tiles, small buttons'],
+    ['panel', 'Pop-ups and panels', 'word pop-up, strip, notes'], ['paper', 'Sheets', 'word sheet, Settings, dialogs']]],
+  ['Buttons', [['accent', 'Main buttons', '日本語, Add word, Add to my words']]],
+  ['Writing', [['ink', 'Normal text'], ['muted', 'Small text', 'translations, readings'], ['accentText', 'Highlights', 'pinyin, labels, outlines']]],
+  ['Words when reading', [['wordDeck', 'In my list'], ['wordMastered', 'Mastered'], ['wordPick', 'Picked word', 'behind the word while its pop-up is open']]],
+  ['Words tab rows', [['softGold', 'In my list'], ['softGreen', 'Mastered']]],
+];
+const isHex6 = (h) => typeof h === 'string' && /^#[0-9a-f]{6}$/i.test(h);
+function customCombo(name) { return name === 'custom' ? loadCustomBase() + '|' + loadCustomTone() : (name === 'dark' ? 'dark' : 'light'); }
+function customOn() { try { return localStorage.getItem(CUSTOM_ON_KEY) === 'on'; } catch (e) { return false; } }
+function customAll() { try { const v = JSON.parse(localStorage.getItem(CUSTOM_COLORS_KEY) || '{}'); return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; } catch (e) { return {}; } }
+function customSet(name, key, hex) {
+  const all = customAll(), k = customCombo(name), cur = { ...(all[k] || {}) };
+  if (isHex6(hex)) cur[key] = hex.toLowerCase(); else delete cur[key];
+  if (Object.keys(cur).length) all[k] = cur; else delete all[k];
+  try { localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(all)); } catch (e) {}
+}
+function customClear(name) { const all = customAll(); delete all[customCombo(name)]; try { localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(all)); } catch (e) {} }
+// A theme value as a plain colour (some are CSS variables in Pastel on Hazy / Dusty: there,
+// the value they have on a card).
+function themeHex(t, v) {
+  if (isHex6(v)) return v;
+  const m = typeof v === 'string' && /var\((--t-[a-z]+)\)/.exec(v);
+  if (m && t.surfaceCss) { const all = [...t.surfaceCss.matchAll(new RegExp(m[1] + ':(#[0-9a-fA-F]{6})', 'g'))].map(x => x[1]); return all[1] || all[0] || '#888888'; }
+  return '#888888';
+}
+// The colour a row has before you change it.
+function customShown(t, key) {
+  if (key === 'wordPick') {
+    const own = t.themeCss && /\.tw-cur\{background:(#[0-9a-fA-F]{6})/.exec(t.themeCss);
+    if (own) return own[1];
+    const a = hexToRgb(themeHex(t, t.accent2Text)), b = hexToRgb(themeHex(t, t.card));   // (the usual 22% tint, over a card)
+    if (!a || !b) return '#888888';
+    const mx = (x, y) => ('0' + Math.round(x * 0.22 + y * 0.78).toString(16)).slice(-2);
+    return '#' + mx(a.r, b.r) + mx(a.g, b.g) + mx(a.b, b.b);
+  }
+  return themeHex(t, t[key]);
+}
+function applyCustomColors(r, ov) {
+  const t = { ...r }, has = (k) => isHex6(ov[k]);
+  ['page', 'header', 'card', 'panel', 'paper', 'muted', 'softGold'].forEach(k => { if (has(k)) t[k] = ov[k]; });
+  // (Where words in your list sit on a plain card, they follow the card you picked.)
+  if (has('card') && !has('softGold') && r.softGold === r.card) t.softGold = ov.card;
+  if (has('accent')) { if (!r.duo && r.accent2 === r.accent) t.accent2 = ov.accent; t.accent = ov.accent; }
+  if (has('ink')) { t.ink = ov.ink; t.inkRaw = ov.ink; }
+  if (has('accentText')) { ['labelC', 'accent2Text'].forEach(k => { if (r[k] === r.accentText) t[k] = ov.accentText; }); t.accentText = ov.accentText; }
+  if (has('wordDeck')) { t.wordDeck = ov.wordDeck; t.wordInList = ov.wordDeck; }
+  if (has('wordMastered')) { t.wordMastered = ov.wordMastered; t.wordMasteredZh = ov.wordMastered; }
+  if (has('softGreen')) { if (r.softGreenZh === r.softGreen) t.softGreenZh = ov.softGreen; t.softGreen = ov.softGreen; }
+  if (has('wordPick')) t.themeCss = (r.themeCss || '') + 'body.wp-open .tw-cur{background:' + ov.wordPick + ' !important}';
+  // Pastel on Hazy / Dusty: writing follows the surface it is on, so a surface you picked
+  // needs its own rule (light writing on a dark pick, dark writing on a light one).
+  if (r.surfaceCss) {
+    const blocks = [...r.surfaceCss.matchAll(/\{(--t-ink:[^}]*)\}/g)].map(x => x[1]);
+    if (blocks.length > 1) ['page', 'header', 'card', 'panel', 'paper', 'softGold', 'softGreen'].forEach(k => {
+      if (!has(k)) return; const c = hexToRgb(ov[k]);
+      t.surfaceCss += '[style*="rgb(' + c.r + ', ' + c.g + ', ' + c.b + ')"]{' + (bestText(ov[k]) === 'white' ? blocks[0] : blocks[1]) + '}';
+    });
+  }
+  return t;
+}
+function themeFor(name) {
+  const r = paletteFor(name);
+  if (!customOn()) return r;
+  const ov = customAll()[customCombo(name)];
+  return (ov && Object.keys(ov).length) ? applyCustomColors(r, ov) : r;
+}
+// Saved themes: the colour, mode, tone and custom colours together, shown as a starred circle
+// with the palette. While one is in use, any change you make to the look is kept in it.
+function savedLoad() { try { const v = JSON.parse(localStorage.getItem(SAVED_THEMES_KEY) || '[]'); return Array.isArray(v) ? v.filter(x => x && x.id) : []; } catch (e) { return []; } }
+function savedStore(list) { try { localStorage.setItem(SAVED_THEMES_KEY, JSON.stringify(list)); } catch (e) {} }
+function savedActive() { try { return localStorage.getItem(SAVED_ACTIVE_KEY) || ''; } catch (e) { return ''; } }
+function savedLeave() { try { localStorage.removeItem(SAVED_ACTIVE_KEY); } catch (e) {} }
+function savedSnapshot() {
+  const theme = loadTheme();
+  return { theme, accent: theme === 'custom' ? loadCustomAccent() : paletteFor(theme).accent, base: loadCustomBase(), tone: loadCustomTone(),
+    on: customOn(), colors: { ...(customAll()[customCombo(theme)] || {}) } };
+}
+function savedTouch() {
+  const id = savedActive(); if (!id) return;
+  const list = savedLoad(), i = list.findIndex(x => x.id === id);
+  if (i < 0) { savedLeave(); return; }
+  list[i] = { id, ...savedSnapshot() }; savedStore(list);
+}
+
 // Pastel on Hazy / Dusty has light cards on a dark page, so the same text colour cannot
 // serve both. There, the text colours are CSS variables: light by default (text straight on
 // the page), and dark inside anything painted in one of the light surface colours. The rule
@@ -894,10 +990,10 @@ function applySurfaceCss() {
 }
 function hexLight(hex) { const r = hexToRgb(hex); return r ? rgbToHsl(r).l : 50; }
 // C is a live object; its properties are swapped when the theme changes.
-const C = { ...paletteFor(loadTheme()) };
+const C = { ...themeFor(loadTheme()) };
 applySurfaceCss();
 function applyTheme(name) {
-  const src = paletteFor(name);
+  const src = themeFor(name);
   Object.keys(C).forEach(k => delete C[k]);
   Object.keys(src).forEach(k => { C[k] = src[k]; });
   localStorage.setItem(THEME_KEY, name);
@@ -3421,7 +3517,7 @@ function TappableSentence({ sentence, onTapWord, furigana = true, statusMap }) {
       // text when furigana is toggled off. This reserves the vertical space so
       // the sentence doesn't shift/reflow when toggling furigana on and off.
       return React.createElement('span', {
-        key: i, className: (tokenStatus(t, _wordStatusAll) === 'mastered' ? 'tw tw-m' : 'tw') + ((st === 'inlist' || st === 'studying') ? ' tw-l' : ''),
+        key: i, className: tokenStatus(t, _wordStatusAll) === 'mastered' ? 'tw tw-m' : 'tw',
         onClick: () => onTapWord(t),
         style: { cursor: 'pointer', borderBottom: `1px dotted ${(jaIsShared(t.basic) || jaIsShared(t.surface)) ? pairUnderline() : C.gold}`, paddingBottom: 1,
           ...(stColor ? { color: stColor } : {}) }
@@ -3474,7 +3570,7 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
       // Distinct colour from Japanese (gold) so the two scripts read apart.
       // Optional status colour (in-list / studying / mastered), as for Japanese words.
       const st = _zhStatusMap ? _zhStatusMap[s.text] : null;
-      const twCls = ((_zhStatusAll && _zhStatusAll[s.text] === 'mastered') ? 'tw tw-m' : 'tw') + ((st === 'inlist' || st === 'studying') ? ' tw-l' : '');
+      const twCls = (_zhStatusAll && _zhStatusAll[s.text] === 'mastered') ? 'tw tw-m' : 'tw';
       const wordStyle = { cursor: 'pointer', borderBottom: `1px dotted ${zhIsShared(s.text) ? pairUnderline() : zhUnderline()}`, paddingBottom: 1, ...(st ? { color: st === 'mastered' ? C.wordMasteredZh : C[STATUS_COLOR_KEY[st]] } : {}) };
       // In saved texts, show the word's pinyin above it as a ruby (tone marks from
       // CC-CEDICT). Visibility is governed by CSS, exactly like Japanese furigana.
@@ -4811,7 +4907,7 @@ function AddWordForm({ onAdd, onClose, editItem, progress, masteryTarget, onRemo
 
 // -- Account screen - full page for sync ID management --------------------
 function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDeleteAll, sessionSize, onSessionSize, masteryTarget, onMasteryTarget,
-    theme, onSetTheme, customAccent, customBase, customTone, onSetCustomColors, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, wordStrip, onToggleWordStrip, hideFurigana, onToggleHideFurigana, hidePinyin, onToggleHidePinyin, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
+    theme, onSetTheme, customAccent, customBase, customTone, onSetCustomColors, onCustomChanged, onLoadSaved, studyTypes, onToggleStudyType, colorWords, onToggleColorWords, wideRead, onToggleWideRead, wordStrip, onToggleWordStrip, hideFurigana, onToggleHideFurigana, hidePinyin, onToggleHidePinyin, readSize, onSetReadSize, reviewMastered, onToggleReviewMastered, historyN, onSetHistoryN, historyMode, onSetHistoryMode, lastSync, syncing, syncNote, onCheck, onPushToCloud, onPullFromCloud, firstRun }) {
   const [userId, setUserIdState] = React.useState(getUserId());
   const [input, setInput] = React.useState('');
   const [copied, setCopied] = React.useState(false);
@@ -4867,14 +4963,58 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
           (v === 'contrast' || v === 'prism') && React.createElement('span', { className: 'tone-dot', 'aria-hidden': true,
             style: { width: 9, height: 9, borderRadius: '50%', flexShrink: 0, background: deriveTheme((isCustom ? customAccent : accentDraft) || '#6b4a8f', customBase || 'dark', v).accent2,
               boxShadow: on ? `0 0 0 1.5px ${bestText(C.accent)}` : 'none' } })); })));
+  // Saved themes (starred circles) and Customise colours.
+  const savedList = savedLoad(), savedNow = savedActive();
+  const saveTheme = () => { const id = 't' + Date.now().toString(36); savedStore([...savedLoad(), { id, ...savedSnapshot() }]); try { localStorage.setItem(SAVED_ACTIVE_KEY, id); } catch (e) {} onCustomChanged(); };
+  const deleteSaved = (id) => { savedStore(savedLoad().filter(x => x.id !== id)); if (savedActive() === id) savedLeave(); onCustomChanged(); };
+  const starIn = (hex) => React.createElement('svg', { width: 15, height: 15, viewBox: '0 0 24 24', 'aria-hidden': true, style: { display: 'block' } },
+    React.createElement('path', { d: 'M12 2.5l2.9 6.2 6.6.8-4.9 4.6 1.3 6.6L12 17.4l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z', fill: bestText(hex) }));
+  const custOn = customOn(), custBase = paletteFor(theme), custNow = customAll()[customCombo(theme)] || {};
+  const MODE_NAME = { light: 'Light', dusty: 'Dusty', hazy: 'Hazy', dark: 'Dark', black: 'Blackout' }, TONE_NAME = { vibrant: 'Vibrant', pastel: 'Pastel', goth: 'Goth', contrast: 'Contrast', prism: 'Prism' };
+  const custFor = isCustom ? (MODE_NAME[customBase] || customBase) + ' + ' + (TONE_NAME[customTone] || customTone) : 'the original theme';
+  const custRow = ([key, name, sub], i) => {
+    const set = custNow[key], shown = set || customShown(custBase, key);
+    return React.createElement('div', { key, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` } },
+      React.createElement('input', { type: 'color', value: shown, 'aria-label': name,
+        onChange: e => { customSet(theme, key, e.target.value); onCustomChanged(); },
+        style: { width: 36, height: 30, border: 'none', background: 'none', cursor: 'pointer', padding: 0, flexShrink: 0 } }),
+      React.createElement('div', { style: { flex: 1, minWidth: 0, lineHeight: 1.3 } },
+        React.createElement('div', { style: { fontSize: 13, color: C.ink } }, name),
+        sub && React.createElement('div', { style: { fontSize: 11, color: C.muted } }, sub)),
+      set && React.createElement('button', { onClick: () => { customSet(theme, key, null); onCustomChanged(); },
+        style: { background: 'none', border: 'none', color: C.muted, cursor: 'pointer', fontSize: 12, fontWeight: 600, padding: '2px 4px', flexShrink: 0 } }, 'Reset'),
+      React.createElement('input', { key: shown, defaultValue: shown, 'aria-label': name + ' hex',
+        onBlur: e => { const h = normHex(e.target.value); if (h && h !== shown) { customSet(theme, key, h); onCustomChanged(); } else e.target.value = shown; },
+        style: { width: 78, padding: '6px 8px', borderRadius: 6, border: `1px solid ${C.line}`, fontSize: 12, fontFamily: 'monospace', outline: 'none',
+          boxSizing: 'border-box', color: C.ink, background: C.paper, flexShrink: 0 } }));
+  };
+  const customBlock = React.createElement('div', { style: { borderTop: `1px solid ${C.line}`, marginTop: 12, paddingTop: 4 } },
+    React.createElement('button', { onClick: () => { try { localStorage.setItem(CUSTOM_ON_KEY, custOn ? 'off' : 'on'); } catch (e) {} onCustomChanged(); },
+      style: { display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', width: '100%', padding: '10px 0', cursor: 'pointer', border: 'none', background: 'none' } },
+      React.createElement('span', { style: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 1.35 } },
+        React.createElement('span', { style: { fontWeight: 600, color: C.ink } }, 'Customise colours'),
+        React.createElement('span', { style: { fontWeight: 400, fontSize: 12, color: C.muted } }, ' : for ' + custFor)),
+      React.createElement('span', { style: { flexShrink: 0, width: 34, height: 20, borderRadius: 999,
+        background: custOn ? C.accentText : C.line, position: 'relative', transition: 'background .15s' } },
+        React.createElement('span', { style: { position: 'absolute', top: 2, left: custOn ? 16 : 2,
+          width: 16, height: 16, borderRadius: '50%', background: 'white', transition: 'left .15s', boxShadow: '0 1px 2px rgba(0,0,0,0.3)' } }))),
+    custOn && React.createElement('div', null,
+      CUSTOM_GROUPS.map(([title, rows]) => React.createElement('div', { key: title, style: { marginTop: 8 } },
+        React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.muted, marginBottom: 2 } }, title),
+        rows.map(custRow))),
+      Object.keys(custNow).length > 0 && React.createElement('div', { style: { textAlign: 'right', marginTop: 8 } },
+        React.createElement('button', { onClick: () => { askConfirm('Reset all your colours for ' + custFor + '?', { confirmLabel: 'Reset' }).then(ok => { if (ok) { customClear(theme); onCustomChanged(); } }); },
+          style: { background: 'none', border: 'none', color: C.muted, cursor: 'pointer', fontSize: 12, fontWeight: 600, padding: '2px 4px' } }, 'Reset all'))));
   const themeSelector = React.createElement('div', { style: { marginBottom: 28 } },
     React.createElement('div', { style: { fontSize: 14, fontWeight: 600, color: C.ink, marginBottom: 10 } }, 'Appearance'),
     React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: 14 } },
       React.createElement('div', { style: { display:'flex', justifyContent:'space-between', alignItems:'center', gap: 8, marginBottom: 10 } },
         React.createElement('div', { style: { fontSize: 12, color: C.muted } }, 'Liven up your study with a personal palette.'),
         React.createElement('div', { style: { display:'flex', gap: 8, flex: 'none' } },
-          React.createElement('button', { onClick: () => onSetTheme('light'),
+          React.createElement('button', { onClick: () => { savedLeave(); onSetTheme('light'); },
             style: { background:'none', border:'none', color: C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } }, 'Reset'),
+          React.createElement('button', { onClick: saveTheme, title: 'Save this look as a theme',
+            style: { background:'none', border:'none', color: C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } }, 'Save'),
           React.createElement('button', { onClick: () => setEditPalette(e => !e),
             style: { background:'none', border:'none', color: editPalette ? C.accentText : C.muted, cursor:'pointer', fontSize:12, fontWeight:600, padding:'2px 4px' } },
             editPalette ? 'Done' : 'Edit'))
@@ -4898,9 +5038,26 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
                     style:{ background:'none', border:'none', cursor:i===palette.length-1?'default':'pointer', color:i===palette.length-1?C.line:C.muted, fontSize:14, padding:'0 2px' } }, '›')
                 )
               )
-            : React.createElement('button', { key: hex+i, onClick: () => { setAccentDraft(hex); onSetCustomColors(hex, customBase); },
+            : React.createElement('button', { key: hex+i, onClick: () => { savedLeave(); setAccentDraft(hex); onSetCustomColors(hex, customBase); },
                 style: { width: 32, height: 32, borderRadius: '50%', background: hex, cursor: 'pointer',
-                  border: `2px solid ${(isCustom && customAccent === hex) ? C.ink : 'transparent'}`, boxShadow: '0 1px 2px rgba(0,0,0,0.2)' } })
+                  border: `2px solid ${(isCustom && customAccent === hex && !savedNow) ? C.ink : 'transparent'}`, boxShadow: '0 1px 2px rgba(0,0,0,0.2)' } })
+        ),
+        // Saved themes: the same circles with a star in the middle.
+        savedList.map((sv) =>
+          editPalette
+            ? React.createElement('div', { key: sv.id, style: { display:'flex', flexDirection:'column', alignItems:'center', gap:4 } },
+                React.createElement('button', { onClick:()=>{ askConfirm('Delete this saved theme?', { confirmLabel:'Delete', danger:true }).then(ok=>{ if(ok) deleteSaved(sv.id); }); },
+                  title:'Delete saved theme',
+                  style: { position:'relative', width:32, height:32, borderRadius:'50%', background:sv.accent,
+                    border:`1px solid ${C.line}`, boxShadow:'0 1px 2px rgba(0,0,0,0.2)', cursor:'pointer', padding:0,
+                    display:'flex', alignItems:'center', justifyContent:'center' } },
+                  React.createElement('span', { style:{ color:bestText(sv.accent), fontSize:13, fontWeight:700, lineHeight:1,
+                    textShadow:'0 1px 2px rgba(0,0,0,0.3)' } }, '✕')),
+                React.createElement('div', { style: { height: 17, display: 'flex', alignItems: 'center' } }, starIn(C.card)))
+            : React.createElement('button', { key: sv.id, onClick: () => { if (sv.theme === 'custom') setAccentDraft(sv.accent); onLoadSaved(sv); }, title: 'Saved theme',
+                style: { width: 32, height: 32, borderRadius: '50%', background: sv.accent, cursor: 'pointer', padding: 0,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  border: `2px solid ${savedNow === sv.id ? C.ink : 'transparent'}`, boxShadow: '0 1px 2px rgba(0,0,0,0.2)' } }, starIn(sv.accent))
         )
       ),
       React.createElement('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 } },
@@ -4918,7 +5075,8 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
       ),
       React.createElement('div', { style: { borderTop: `1px solid ${C.line}`, paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
         themePill('Mode', [['light','Light'], ['dusty','Dusty'], ['hazy','Hazy'], ['dark','Dark'], ['black','Blackout']], customBase, (v) => onSetCustomColors(isCustom ? null : accentDraft, v)),
-        themePill('Tone', [['vibrant','Vibrant'], ['pastel','Pastel'], ['goth','Goth'], ['contrast','Contrast'], ['prism','Prism']], customTone, (v) => onSetCustomColors(isCustom ? null : accentDraft, null, v)))
+        themePill('Tone', [['vibrant','Vibrant'], ['pastel','Pastel'], ['goth','Goth'], ['contrast','Contrast'], ['prism','Prism']], customTone, (v) => onSetCustomColors(isCustom ? null : accentDraft, null, v))),
+      customBlock
     )
   );
 
@@ -9880,6 +10038,7 @@ function App() {
   const [customAccent, setCustomAccent] = useState(loadCustomAccent);
   const [customBase, setCustomBase] = useState(loadCustomBase);
   const [customTone, setCustomTone] = useState(loadCustomTone);
+  const [, setCustomVer] = useState(0);   // (bumped when a custom colour or a saved theme changes)
   const [readRaw, setReadRaw] = useState('');
   const [readProcessed, setReadProcessed] = useState(null);
   const [furigana, setFuriganaState] = useState(() => localStorage.getItem('kanji-furigana') !== 'off');
@@ -10120,12 +10279,26 @@ function App() {
   const [wordsSortMode, setWordsSortMode] = useState('alpha');
   const [wordsSortDir, setWordsSortDir] = useState(1);
   const [wordsSortNonce, setWordsSortNonce] = useState(0);
-  const setThemeMode = (next) => { applyTheme(next); setTheme(next); };
+  const setThemeMode = (next) => { applyTheme(next); setTheme(next); savedTouch(); };
   const setCustomColors = (accent, base, tone) => {
     if (accent != null) { localStorage.setItem(CUSTOM_ACCENT_KEY, accent); setCustomAccent(accent); }
     if (base != null) { localStorage.setItem(CUSTOM_BASE_KEY, base); setCustomBase(base); }
     if (tone != null) { localStorage.setItem(CUSTOM_TONE_KEY, tone); setCustomTone(tone); }
-    applyTheme('custom'); setTheme('custom');
+    applyTheme('custom'); setTheme('custom'); savedTouch();
+  };
+  // A custom colour, the switch, or the list of saved themes changed: repaint.
+  const customChanged = () => { applyTheme(loadTheme()); savedTouch(); setCustomVer(v => v + 1); };
+  // Put a saved theme back: its colour, mode, tone and custom colours.
+  const loadSavedTheme = (sv) => {
+    try {
+      localStorage.setItem(SAVED_ACTIVE_KEY, sv.id);
+      localStorage.setItem(CUSTOM_ON_KEY, sv.on ? 'on' : 'off');
+      const all = customAll(), k = sv.theme === 'custom' ? sv.base + '|' + sv.tone : (sv.theme === 'dark' ? 'dark' : 'light');
+      if (sv.colors && Object.keys(sv.colors).length) all[k] = { ...sv.colors }; else delete all[k];
+      localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(all));
+    } catch (e) {}
+    if (sv.theme === 'custom') setCustomColors(sv.accent, sv.base, sv.tone); else setThemeMode(sv.theme === 'dark' ? 'dark' : 'light');
+    setCustomVer(v => v + 1);
   };
   useEffect(() => { applyTheme(theme); }, []);
 
@@ -10781,7 +10954,7 @@ function App() {
       onExportZh: zhWords.length ? () => exportWordsOf(zhWords, 'chinese') : null, onDeleteAll: items ? deleteAll : null,
       sessionSize, onSessionSize:setSessionSize,
       masteryTarget, onMasteryTarget:setMasteryTarget,
-      theme, onSetTheme:setThemeMode, customAccent, customBase, customTone, onSetCustomColors:setCustomColors,
+      theme, onSetTheme:setThemeMode, customAccent, customBase, customTone, onSetCustomColors:setCustomColors, onCustomChanged:customChanged, onLoadSaved:loadSavedTheme,
       lastSync, syncing, syncNote, onCheck:checkAgainstCloud, onPushToCloud:pushToCloud, onPullFromCloud:pullFromCloud,
       studyTypes, onToggleStudyType:toggleStudyType,
       reviewMastered, onToggleReviewMastered:toggleReviewMastered,
@@ -11013,7 +11186,7 @@ function SplitShell() {
       try { sessionStorage.removeItem(SPLIT_FLAG); } catch (e) {}
       location.reload();
     };
-    const onStore = (ev) => { if (ev.key === THEME_KEY || ev.key === CUSTOM_ACCENT_KEY || ev.key === CUSTOM_BASE_KEY || ev.key === CUSTOM_TONE_KEY) { applyTheme(loadTheme()); tick(n => n + 1); } };
+    const onStore = (ev) => { if (ev.key === THEME_KEY || ev.key === CUSTOM_ACCENT_KEY || ev.key === CUSTOM_BASE_KEY || ev.key === CUSTOM_TONE_KEY || ev.key === CUSTOM_ON_KEY || ev.key === CUSTOM_COLORS_KEY) { applyTheme(loadTheme()); tick(n => n + 1); } };
     window.addEventListener('message', onMsg); window.addEventListener('storage', onStore);
     return () => { window.removeEventListener('message', onMsg); window.removeEventListener('storage', onStore); };
   }, []);
