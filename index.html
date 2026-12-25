@@ -7827,15 +7827,29 @@ function bookTitleNumber(title) {
   }
   return total + cur;
 }
-// A number in a title that names no chapter word: "SDT 12", "Vol 3 - 12" -> the last number.
-// Weaker evidence than "Chapter 12" (it may be a volume, a part, a date), so it only ever
-// counts a little, and only in a pair's favour.
+// A number in a title that names no chapter word: "SDT 12", "SDT 12 part 2", "Vol 3 - 12" -> 12
+// (the first number, after any volume or book number).
 function bookTitleLooseNumber(title) {
-  const t = (title || '').replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xfee0));
-  const all = t.match(/[0-9]+/g);
-  return (all && all.length && all[all.length - 1].length <= 4) ? parseInt(all[all.length - 1], 10) : null;
+  const t = (title || '').replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xfee0)).replace(/\b(vol(ume)?|book)\.?\s*[0-9]+/ig, ' ');
+  const m = /[0-9]+/.exec(t);
+  return (m && m[0].length <= 4) ? parseInt(m[0], 10) : null;
 }
-// First guess at the groups: walk both books in order and pair up stretches that are
+// Numbers first: when nearly every translation chapter carries a number, the numbers run
+// upwards on both sides, and nearly all of them exist in the book, chapters are paired by
+// number and nothing else (sizes are not looked at). A chapter without a number, or whose
+// number the other side lacks, stays on its own. Returns null when the numbers cannot be
+// trusted like that, and the size matching below takes over.
+function bookGroupsByNumber(sN, eN) {
+  const n = sN.length, m = eN.length;
+  const eHave = eN.filter(x => x != null), sHave = sN.filter(x => x != null);
+  if (m < 3 || eHave.length < 0.8 * m || sHave.length < 0.5 * n) return null;
+  for (let k = 1; k < eHave.length; k++) if (eHave[k] < eHave[k - 1]) return null;      // (equal is fine: a chapter in two parts)
+  for (let k = 1; k < sHave.length; k++) if (sHave[k] <= sHave[k - 1]) return null;
+  const inBook = new Set(sHave);
+  if (eHave.filter(x => inBook.has(x)).length < 0.8 * eHave.length) return null;
+  return sN.map((num, i) => { const e = []; if (num != null) eN.forEach((x, j) => { if (x === num) e.push(j); }); return { s: [i], e }; });
+}
+// Otherwise: walk both books in order and pair up stretches that are
 // alike in size. One side of a pair may be several chapters. Matching chapter numbers
 // in the titles count in a pair's favour.
 // Size is judged two ways when the paragraph counts are known: by paragraphs (a translation
@@ -7849,6 +7863,8 @@ function bookAutoGroups(sTitles, sLens, eTitles, eLens, sCounts, eCounts) {
   const r = paras ? ((sum(eLens) || 1) / sum(eCounts)) / ((sum(sLens) || 1) / sum(sCounts)) : (sum(eLens) || 1) / (sum(sLens) || 1);
   const sNum = sTitles.map(bookTitleNumber), eNum = eTitles.map(bookTitleNumber);
   const sLoose = sTitles.map((t, i) => sNum[i] != null ? sNum[i] : bookTitleLooseNumber(t)), eLoose = eTitles.map((t, j) => eNum[j] != null ? eNum[j] : bookTitleLooseNumber(t));
+  const byNumber = bookGroupsByNumber(sLoose, eLoose);
+  if (byNumber) return byNumber;
   const lenFit = (S, E) => Math.abs(Math.log((E + 60) / (r * S + 60)));
   const parFit = (S, E) => Math.abs(Math.log((E + 3) / (S + 3)));
   const sAt = (i, a) => { let v = 0; for (let k = 0; k < a; k++) v += sCounts[i + k]; return v; }, eAt = (j, b) => { let v = 0; for (let k = 0; k < b; k++) v += eCounts[j + k]; return v; };
