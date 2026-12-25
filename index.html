@@ -5023,7 +5023,9 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
     React.createElement('path', { d: 'M12 1.9l3 6.3 6.8.9-5 4.7 1.3 6.8-6.1-3.4-6.1 3.4 1.3-6.8-5-4.7 6.8-.9z', fill: bestText(hex) }));
   // (Placed over the whole circle and centred there, not left to the button's own layout.)
   const starIn = (hex) => React.createElement('span', { style: { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' } }, starSvg(hex));
-  const custOn = customIsOn(), custBase = paletteFor(theme), custNow = customNow(theme);
+  // (custBase: the look as it is right now, your own colours included, so a row you have not
+  // touched shows what is really on screen: Picked word, say, is a tint of Highlights over Cards.)
+  const custOn = customIsOn(), custBase = C, custNow = customNow(theme);
   const custRow = ([key, name, sub], i) => {
     const set = custNow[key], shown = set || customShown(custBase, key);
     return React.createElement('div', { key, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` } },
@@ -7825,17 +7827,37 @@ function bookTitleNumber(title) {
   }
   return total + cur;
 }
-// First guess at the groups: walk both books in order and pair up stretches of
-// similar length (in characters, scaled by how much longer the translation runs
-// overall). One side of a pair may be several chapters. Matching chapter numbers
+// A number in a title that names no chapter word: "SDT 12", "Vol 3 - 12" -> the last number.
+// Weaker evidence than "Chapter 12" (it may be a volume, a part, a date), so it only ever
+// counts a little, and only in a pair's favour.
+function bookTitleLooseNumber(title) {
+  const t = (title || '').replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xfee0));
+  const all = t.match(/[0-9]+/g);
+  return (all && all.length && all[all.length - 1].length <= 4) ? parseInt(all[all.length - 1], 10) : null;
+}
+// First guess at the groups: walk both books in order and pair up stretches that are
+// alike in size. One side of a pair may be several chapters. Matching chapter numbers
 // in the titles count in a pair's favour.
-function bookAutoGroups(sTitles, sLens, eTitles, eLens) {
+// Size is judged two ways when the paragraph counts are known: by paragraphs (a translation
+// keeps roughly the same number) and by characters, scaled by how much longer a translated
+// PARAGRAPH runs. (Scaling by the two books' totals went wrong whenever the translation
+// covered only part of the book: every translated chapter then looked like two.)
+function bookAutoGroups(sTitles, sLens, eTitles, eLens, sCounts, eCounts) {
   const n = sLens.length, m = eLens.length, MAXG = 30;
   const sum = (a) => a.reduce((x, y) => x + y, 0);
-  const r = (sum(eLens) || 1) / (sum(sLens) || 1);
+  const paras = !!(sCounts && eCounts && sCounts.length === n && eCounts.length === m && sum(sCounts) > 0 && sum(eCounts) > 0);
+  const r = paras ? ((sum(eLens) || 1) / sum(eCounts)) / ((sum(sLens) || 1) / sum(sCounts)) : (sum(eLens) || 1) / (sum(sLens) || 1);
   const sNum = sTitles.map(bookTitleNumber), eNum = eTitles.map(bookTitleNumber);
-  const fit = (S, E) => Math.abs(Math.log((E + 60) / (r * S + 60)));
-  const numFit = (i, j) => (sNum[i] == null || eNum[j] == null) ? 0 : (sNum[i] === eNum[j] ? -0.6 : 0.8);
+  const sLoose = sTitles.map((t, i) => sNum[i] != null ? sNum[i] : bookTitleLooseNumber(t)), eLoose = eTitles.map((t, j) => eNum[j] != null ? eNum[j] : bookTitleLooseNumber(t));
+  const lenFit = (S, E) => Math.abs(Math.log((E + 60) / (r * S + 60)));
+  const parFit = (S, E) => Math.abs(Math.log((E + 3) / (S + 3)));
+  const sAt = (i, a) => { let v = 0; for (let k = 0; k < a; k++) v += sCounts[i + k]; return v; }, eAt = (j, b) => { let v = 0; for (let k = 0; k < b; k++) v += eCounts[j + k]; return v; };
+  const numFit = (i, j) => {
+    // (Only a nudge: sizes decide. Numbers often run one off, or drift where the translation
+    // joins two chapters, and a strong pull towards equal numbers then broke the whole match.)
+    if (sNum[i] != null && eNum[j] != null) return sNum[i] === eNum[j] ? -0.1 : 0.05;
+    return (sLoose[i] != null && eLoose[j] != null && sLoose[i] === eLoose[j]) ? -0.05 : 0;
+  };
   const W = m + 1, INF = 1e9;
   const cost = new Float64Array((n + 1) * W).fill(INF), from = new Int32Array((n + 1) * W * 2).fill(-1);
   cost[0] = 0;
@@ -7847,13 +7869,14 @@ function bookAutoGroups(sTitles, sLens, eTitles, eLens) {
     if (cost[i * W + j] >= INF) continue;
     // Leaving a chapter out is cheap at the very start or end (contents pages,
     // translator's notes, copyright) and dear in the middle of the book.
-    if (i < n) relax(i, j, i + 1, j, (j === 0 || j === m) ? 0.3 : 0.9);   // a chapter with no translation
+    if (i < n) relax(i, j, i + 1, j, j === 0 ? 0.1 : (j === m ? 0.3 : 0.9));   // a chapter with no translation (cheapest before the translation starts: a prologue, a contents page)
     if (j < m) relax(i, j, i, j + 1, (i === 0 || i === n) ? 0.1 : 0.6);   // a translation chapter left unused
     if (i < n && j < m) {
+      const fit = (S, E, a, b) => paras ? 0.5 * lenFit(S, E) + 0.5 * parFit(sAt(i, a), eAt(j, b)) : lenFit(S, E);
       let S = 0;
-      for (let a = 1; a <= MAXG && i + a <= n; a++) { S += sLens[i + a - 1]; relax(i, j, i + a, j + 1, fit(S, eLens[j]) + 0.02 * (a - 1) + numFit(i, j)); }
+      for (let a = 1; a <= MAXG && i + a <= n; a++) { S += sLens[i + a - 1]; relax(i, j, i + a, j + 1, fit(S, eLens[j], a, 1) + 0.02 * (a - 1) + numFit(i, j)); }
       let E = eLens[j];
-      for (let b = 2; b <= MAXG && j + b <= m; b++) { E += eLens[j + b - 1]; relax(i, j, i + 1, j + b, fit(sLens[i], E) + 0.02 * (b - 1) + numFit(i, j)); }
+      for (let b = 2; b <= MAXG && j + b <= m; b++) { E += eLens[j + b - 1]; relax(i, j, i + 1, j + b, fit(sLens[i], E, 1, b) + 0.02 * (b - 1) + numFit(i, j)); }
     }
   }
   const groups = [];
@@ -9308,7 +9331,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
   const autoGroups = async (book0) => {
     setBusy('Matching chapters…');
     const book = await withStats(book0);
-    const g = bookAutoGroups(book.chapters, book.lens, book.tr.titles, book.tr.lens);
+    const g = bookAutoGroups(book.chapters, book.lens, book.tr.titles, book.tr.lens, book.counts, book.tr.counts);
     if (g) patchBook(book.id, { trGroups: g });
     setBusy('');
   };
