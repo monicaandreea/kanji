@@ -7319,6 +7319,30 @@ function ReadMode({ onTapWord, raw, setRaw, processed, setProcessed,
 // syncs like other data. Chapter text and the cover are too big for that, so they
 // are kept in IndexedDB on the device and as one cloud row each, fetched on demand.
 const BOOKS_KEY = "kanji-books-v1";
+// Folders for the bookshelf (synced): { list: [{ id, name, color }], unsorted: colour }.
+// A book carries its folder's id in book.folder; a book with none (or with a folder that no
+// longer exists) is in "Unsorted", which always exists and cannot be renamed or deleted.
+const BOOK_FOLDERS_KEY = "kanji-book-folders-v1";
+const BOOK_UNSORTED = 'unsorted', BOOK_FOLDER_GREY = '#9aa0a8';
+const isColour6 = (h) => typeof h === 'string' && /^#[0-9a-f]{6}$/i.test(h);
+function bookFoldersNorm(v) {
+  const list = (v && Array.isArray(v.list)) ? v.list.filter(f => f && typeof f.id === 'string' && typeof f.name === 'string').map(f => ({ id: f.id, name: f.name, color: isColour6(f.color) ? f.color : BOOK_FOLDER_GREY })) : [];
+  return { list, unsorted: (v && isColour6(v.unsorted)) ? v.unsorted : BOOK_FOLDER_GREY };
+}
+const bookFolderOf = (book, folders) => (book.folder && folders.list.some(f => f.id === book.folder)) ? book.folder : BOOK_UNSORTED;
+// A filled folder, in the folder's own colour.
+function FolderIcon({ color, size }) {
+  const w = size || 52;
+  return React.createElement('svg', { width: w, height: Math.round(w * 20 / 24), viewBox: '0 0 24 20', 'aria-hidden': true, style: { display: 'block', flexShrink: 0 } },
+    React.createElement('path', { d: 'M2 3a2 2 0 0 1 2-2h5.2a2 2 0 0 1 1.5.7L12.3 3.5H20a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z', fill: color || BOOK_FOLDER_GREY }));
+}
+function DotsIcon({ size }) {
+  const w = size || 16;
+  return React.createElement('svg', { width: w, height: w, viewBox: '0 0 24 24', 'aria-hidden': true, style: { display: 'block' } },
+    [5, 12, 19].map(x => React.createElement('circle', { key: x, cx: x, cy: 12, r: 1.7, fill: 'currentColor' })));
+}
+// Which pill of the shelf is chosen, and the folder that is open (kept while the app is open).
+let _shelfTab = 'all', _shelfFolder = null;
 const bookChapterKey = (id, i) => `kanji-book-${id}-${i}`;
 const bookCoverKey = (id) => `kanji-book-${id}-cover`;
 // A replaced cover gets a new key, so other devices fetch it instead of reusing the old one.
@@ -9054,8 +9078,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
 // Each box is one match. Drag a chapter (by its handle) into another box to move
 // it there, or onto the line just before / after its own box to give it its own.
 // Chapters stay in reading order, so the ones between come along.
-function BookOrganise({ book, busy, note, onBack, onGroups, onAuto, onRemoveTl, onCleanTl }) {
-  const cleanPick = React.useRef(null);   // the file picker behind "Remove headings"
+function BookOrganise({ book, busy, onBack, onGroups, onAuto, onRemoveTl }) {
   const groups = bookGroups(book);
   const [drag, setDrag] = React.useState(null);   // { side, idx, x, y, target }
   const dragRef = React.useRef(null);
@@ -9166,13 +9189,8 @@ function BookOrganise({ book, busy, note, onBack, onGroups, onAuto, onRemoveTl, 
   return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 64 } },
     React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
       React.createElement('div', { style: { flex: 1, display: 'flex', justifyContent: 'center', gap: 6 } },
-        topBtn('Done', onBack), topBtn('Auto-match', onAuto),
-        topBtn('Remove headings', () => askConfirm('Choose the translation file again. Chapters whose first line is a heading in that file will lose that line.', { confirmLabel: 'Choose file' }).then(ok => { if (ok && cleanPick.current) cleanPick.current.click(); })),
-        topBtn('Remove TL', onRemoveTl, { color: C.wrong, borderColor: C.wrong }),
-        React.createElement('input', { ref: cleanPick, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
-          onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) onCleanTl(f); } }))),
+        topBtn('Done', onBack), topBtn('Auto-match', onAuto), topBtn('Remove TL', onRemoveTl, { color: C.wrong, borderColor: C.wrong }))),
     busy && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } }, busy),
-    (!busy && note) && React.createElement('div', { style: { fontSize: 12, color: C.muted, textAlign: 'center' } }, note),
     React.createElement('div', { style: { display: 'flex', gap: 8, padding: '0 9px' } },
       React.createElement('div', { style: colHead }, book.title),
       React.createElement('div', { style: colHead }, 'Translation')),
@@ -9213,11 +9231,19 @@ function BooksMode({ readerProps, onStudyFromText }) {
   const [nav, setNavState] = React.useState(_booksNav);
   const [covers, setCovers] = React.useState({});
   const [busy, setBusy] = React.useState('');
-  const [tlNote, setTlNote] = React.useState('');   // Organise: what "Remove headings" found or did
   const [error, setError] = React.useState('');
   const fileRef = React.useRef(null);
   const setNav = (n) => { _booksNav = n; setNavState(n); };
   const saveBooks = (next) => { booksRef.current = next; setBooksState(next); storageSet(BOOKS_KEY, next); };
+  // Shelf pills (All, Chinese, Japanese, Folders) and folders.
+  const [shelfTab, setShelfTabState] = React.useState(_shelfTab);
+  const [openFolder, setOpenFolderState] = React.useState(_shelfFolder);
+  const setShelfTab = (t) => { _shelfTab = t; _shelfFolder = null; setShelfTabState(t); setOpenFolderState(null); };
+  const setOpenFolder = (f) => { _shelfFolder = f; setOpenFolderState(f); };
+  const [folders, setFoldersState] = React.useState(() => bookFoldersNorm(localGet(BOOK_FOLDERS_KEY)));
+  const saveFolders = (next) => { setFoldersState(next); storageSet(BOOK_FOLDERS_KEY, next); };
+  const [folderEdit, setFolderEdit] = React.useState(null);   // { id | null (new), name, color }
+  React.useEffect(() => { let alive = true; storageGetPullOnly(BOOK_FOLDERS_KEY).then(v => { if (alive && v && typeof v === 'object') setFoldersState(bookFoldersNorm(v)); }).catch(() => {}); return () => { alive = false; }; }, []);
   // Two panes: the book list (with reading places and note counts) saved by the other one.
   React.useEffect(() => {
     if (!_PANE) return;
@@ -9322,7 +9348,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
     });
     return () => { alive = false; };
   }, [nav.view, nav.bookId, jobOn, syncTick]);
-  const openBookEdit = (book) => { setError(''); setBookEdit({ title: book.title || '', author: book.author || '', cover: null }); };
+  const openBookEdit = (book) => { setError(''); setBookEdit({ title: book.title || '', author: book.author || '', cover: null, folder: bookFolderOf(book, folders) }); };
   const pickCover = async (file) => {
     if (!file) return;
     const data = await epubCover(new Uint8Array(await file.arrayBuffer()), file.type);
@@ -9330,7 +9356,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
   };
   const saveBookEdit = async (book) => {
     const e = bookEdit; if (!e || !e.title.trim()) return;
-    const patch = { title: e.title.trim(), author: e.author.trim() };
+    const patch = { title: e.title.trim(), author: e.author.trim(), folder: (e.folder && e.folder !== BOOK_UNSORTED) ? e.folder : null };
     if (e.cover) {
       const next = { ...book, coverTs: Date.now() };
       const k = bookCoverKeyOf(next);
@@ -9380,54 +9406,6 @@ function BooksMode({ readerProps, onStudyFromText }) {
       await autoGroups({ ...book, tr });
     } catch (e) {
       setError((e && e.message) || 'Could not open this file.');
-    }
-    setBusy('');
-  };
-  // Take one translation paragraph (index p among a group's) out of a saved matching.
-  const asgWithout = (v, p) => {
-    if (v && Array.isArray(v.a)) { if (p >= v.a.length) return v; const a = v.a.slice(), r = (v.r || []).slice(); a.splice(p, 1); r.splice(p, 1); return { ...v, a, r }; }
-    if (Array.isArray(v) && v.length && Array.isArray(v[0])) return v.map(([f, c]) => f > p ? [f - 1, c] : (p < f + c ? [f, Math.max(0, c - 1)] : [f, c]));
-    return v;
-  };
-  // Remove the chapter headings from a translation that was added before headings were left
-  // out. The saved text does not say which lines were headings, so the same file is read again:
-  // a chapter loses its first line only when the file marks that line as a heading and it is
-  // still the first line here. Paragraph matching done by hand is kept.
-  const cleanTlHeadings = async (book, file) => {
-    if (!file || !book.tr) return;
-    setTlNote(''); setBusy('Checking the file…');
-    try {
-      const t = await parseEpub(file), m = book.tr.titles.length;
-      if (t.chapters.length !== m) throw new Error(`This does not look like the same file: it has ${t.chapters.length} chapters and this translation has ${m}.`);
-      const stored = [];
-      for (let j = 0; j < m; j++) { const v = await bookGet(bookEnKey(book.id, j)); stored.push(Array.isArray(v) ? v : []); }
-      const hit = [];
-      t.chapters.forEach((c, j) => { if (c.headFirst && c.paras.length > 1 && stored[j].length === c.paras.length && stored[j][0] === c.paras[0]) hit.push(j); });
-      setBusy('');
-      if (!hit.length) { setTlNote('No chapter headings were found in this translation.'); return; }
-      if (!(await askConfirm(`Remove the heading line from ${hit.length} of ${m} translation chapters?`, { confirmLabel: 'Remove' }))) return;
-      let ok = true, done = 0;
-      // the matching first (it is counted in the text as it is now), then the text
-      for (const g of bookGroups(book)) {
-        const cut = []; let off = 0;
-        g.e.forEach(j => { if (hit.includes(j)) cut.push(off); off += stored[j].length; });
-        if (!cut.length) continue;
-        const key = bookAlKey(book.id, g); let v = await bookGet(key);
-        if (!v || (Array.isArray(v) && !v.length)) continue;   // one to one: nothing saved
-        cut.reverse().forEach(p => { v = asgWithout(v, p); });
-        await bookLocalPut(key, v); if (!(await bookPush(key, v))) ok = false;
-      }
-      const counts = stored.map(a => a.length), lens = stored.map(a => a.join('').length);
-      for (const j of hit) {
-        const next = stored[j].slice(1), key = bookEnKey(book.id, j);
-        await bookLocalPut(key, next); if (!(await bookPush(key, next))) ok = false;
-        counts[j] = next.length; lens[j] = next.join('').length;
-        done++; setBusy(`Removing headings ${done}/${hit.length}`);
-      }
-      patchBook(book.id, { tr: { ...book.tr, counts, lens }, unsynced: book.unsynced || !ok });
-      setTlNote(`Removed the heading line from ${hit.length} chapters.`);
-    } catch (e) {
-      setTlNote((e && e.message) || 'Could not open this file.');
     }
     setBusy('');
   };
@@ -9481,6 +9459,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
   // Going back: the sheets on the book page; a chapter -> its book -> the shelf.
   const chapBackRef = React.useRef(() => {}), orgBackRef = React.useRef(() => {});
   useScrollMemory((nav.view === 'shelf' || nav.view === 'book') ? `books:${nav.view}:${nav.bookId || ''}` : null);
+  useBack(nav.view === 'shelf' && shelfTab === 'folders' && !!openFolder, () => setOpenFolder(null));   // an open folder: back to the folders
   useBack(nav.view !== 'shelf', () => setNav({ view: 'shelf', bookId: null, ch: 0 }));
   useBack(nav.view === 'chapter' || (nav.view === 'organise' && nav.from === 'chapter'), () => chapBackRef.current());
   useBack(nav.view === 'organise', () => orgBackRef.current());
@@ -9500,6 +9479,31 @@ function BooksMode({ readerProps, onStudyFromText }) {
       const url = URL.createObjectURL(out.blob);
       const a = document.createElement('a'); a.href = url; a.download = out.name; document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) { setError((e && e.message) || 'Could not make the file.'); }
+    setExporting('');
+  };
+  // Your annotations only, as a Markdown file: under each chapter's title, the paragraph and
+  // what you wrote on it, in book order.
+  const exportAnnotations = async (book) => {
+    if (exporting) return;
+    setError(''); setExporting('ann');
+    try {
+      const body = []; let total = 0;
+      for (let c = 0; c < book.chapters.length; c++) {
+        if (book.notes && !(book.notes[c] > 0)) continue;
+        const m = await bookGet(bookNtKey(book.id, c));
+        if (!m || !bookNoteCount(m)) continue;
+        const paras = await bookGet(bookChapterKey(book.id, c));
+        if (!Array.isArray(paras)) continue;
+        const idx = Object.keys(m).map(Number).filter(i => Number.isFinite(i) && bookNoteText(m, i)).sort((x, y) => x - y);
+        if (!idx.length) continue;
+        body.push('## ' + book.chapters[c], '');
+        idx.forEach(i => { body.push(paras[i] || '', '', bookNoteText(m, i).split(/\r?\n/).map(l => '> ' + l).join('\n'), ''); total++; });
+      }
+      if (!total) throw new Error('This book has no annotations yet.');
+      const head = ['# ' + book.title]; if (book.author) head.push('', book.author);
+      head.push('', 'Annotations: ' + total, '');
+      downloadTextFile(safeFileName(book.title) + '-annotations.md', head.concat(body).join('\n'), 'text/markdown');
     } catch (e) { setError((e && e.message) || 'Could not make the file.'); }
     setExporting('');
   };
@@ -9560,7 +9564,6 @@ function BooksMode({ readerProps, onStudyFromText }) {
     orgBackRef.current = back;
     return React.createElement(BookOrganise, { book, busy, onBack: back,
       onGroups: (g) => patchBook(book.id, { trGroups: g }),
-      note: tlNote, onCleanTl: (file) => cleanTlHeadings(book, file),
       onAuto: () => autoGroups(book),
       onRemoveTl: () => removeTranslation(book, () => setNav({ view: 'book', bookId: book.id, ch: 0 })) });
   }
@@ -9742,6 +9745,15 @@ function BooksMode({ readerProps, onStudyFromText }) {
             React.createElement('button', { onClick: () => !busy && setBookEdit(null), style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')),
           React.createElement(FormField, { label: 'Title *', value: bookEdit.title, setter: (v) => setBookEdit(prev => ({ ...prev, title: v })), placeholder: 'Title', clearError: () => setError('') }),
           React.createElement(FormField, { label: 'Author', value: bookEdit.author, setter: (v) => setBookEdit(prev => ({ ...prev, author: v })), placeholder: 'Author', clearError: () => setError('') }),
+          // Folder: the one folder this book is filed in.
+          React.createElement('div', { style: { marginBottom: 14 } },
+            React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 4 } }, 'Folder'),
+            React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', borderRadius: 8, border: `1px solid ${C.line}`, background: C.card, boxSizing: 'border-box' } },
+              React.createElement(FolderIcon, { size: 20, color: bookEdit.folder === BOOK_UNSORTED ? folders.unsorted : ((folders.list.find(f => f.id === bookEdit.folder) || {}).color || folders.unsorted) }),
+              React.createElement('select', { value: bookEdit.folder || BOOK_UNSORTED, onChange: (e) => { const v = e.target.value; setBookEdit(prev => ({ ...prev, folder: v })); },
+                style: { flex: 1, minWidth: 0, padding: '10px 0', border: 'none', outline: 'none', background: 'transparent', color: C.ink, fontSize: 16, cursor: 'pointer' } },
+                React.createElement('option', { value: BOOK_UNSORTED }, 'Unsorted'),
+                folders.list.map(f => React.createElement('option', { key: f.id, value: f.id }, f.name))))),
           React.createElement('input', { ref: coverFileRef, type: 'file', accept: 'image/*', style: { display: 'none' },
             onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; pickCover(f); } }),
           React.createElement('input', { ref: trFileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
@@ -9785,6 +9797,8 @@ function BooksMode({ readerProps, onStudyFromText }) {
                   exporting === 'mtl' ? 'Making…' : 'English (MTL)'),
                 React.createElement('button', { onClick: () => !busy && exportBook(book, 'both'), title: 'An EPUB with each paragraph, its English and your notes', style: small(false) },
                   exporting === 'both' ? 'Making…' : `${book.lang === 'zh' ? '中文' : '日本語'} + English`),
+                React.createElement('button', { onClick: () => !busy && exportAnnotations(book), title: 'A Markdown file of your annotations: each paragraph and what you wrote, by chapter', style: small(false) },
+                  exporting === 'ann' ? 'Making…' : 'Annotations'),
                 (cov && !full && cov.done > 0) && React.createElement('div', { style: { fontSize: 11, color: C.muted, textAlign: 'center' } }, `MTL: ${cov.done} of ${cov.total}`));
             })()),
           note && React.createElement('div', { style: { marginTop: 12 } }, note),
@@ -9806,25 +9820,95 @@ function BooksMode({ readerProps, onStudyFromText }) {
   }
 
   // Shelf
+  const isZh = (b) => b.lang === 'zh';
+  const pill = (key, label) => { const on = shelfTab === key;
+    return React.createElement('button', { key, onClick: () => setShelfTab(key),
+      style: { background: on ? C.accent : C.card, color: on ? bestText(C.accent) : C.muted, border: `1px solid ${on ? C.accentText : C.line}`, borderRadius: 999, padding: '4px 10px', fontSize: 11, cursor: 'pointer' } }, label); };
+  // The usual shelf: the book you opened last comes first (books never opened keep their order, after those).
+  const shelfGrid = (list, withAdd) => React.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 } },
+    [...list].sort((a, b) => (b.opened || 0) - (a.opened || 0)).map(b => React.createElement('div', { key: b.id, onClick: () => { patchBook(b.id, { opened: Date.now() }); setNav({ view: 'book', bookId: b.id, ch: 0 }); },
+      style: { cursor: 'pointer', minWidth: 0 } },
+      React.createElement(BookCover, { src: covers[bookCoverKeyOf(b)], title: b.title,
+        tags: [b.last ? `CH${b.last.ch + 1}` : null, b.lang === 'zh' ? 'CN' : 'JPN', b.tr ? 'EN' : null, b.mtlFull ? 'MTL' : null].filter(Boolean) }),
+      React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginTop: 6, lineHeight: 1.35,
+        display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } }, b.title)
+    )),
+    // Add a book: an empty cover with a dashed outline, last on the shelf.
+    withAdd && React.createElement('div', { key: 'add', onClick: () => !busy && fileRef.current && fileRef.current.click(), title: 'Add an EPUB book',
+      style: { cursor: busy ? 'default' : 'pointer', minWidth: 0 } },
+      React.createElement('div', { style: { width: '100%', aspectRatio: '2 / 3', borderRadius: 6, border: `1.5px dashed ${C.line}`, boxSizing: 'border-box',
+        display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.muted, fontSize: 26, fontWeight: 300 } }, '+')));
+  // Folders: Unsorted first, then yours, then the tile that makes a new one.
+  const allFolders = [{ id: BOOK_UNSORTED, name: 'Unsorted', color: folders.unsorted }, ...folders.list];
+  const inFolder = (fid) => books.filter(b => bookFolderOf(b, folders) === fid);
+  const folderTile = (f) => { const n = inFolder(f.id).length;
+    return React.createElement('div', { key: f.id, onClick: () => setOpenFolder(f.id),
+      style: { position: 'relative', background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: '14px 6px 10px', cursor: 'pointer', minWidth: 0,
+        display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' } },
+      React.createElement('button', { onClick: (e) => { e.stopPropagation(); setFolderEdit({ id: f.id, name: f.name, color: f.color }); }, title: 'Folder options',
+        style: { position: 'absolute', right: 2, top: 2, background: 'none', border: 'none', color: C.muted, cursor: 'pointer', padding: 4 } }, React.createElement(DotsIcon, { size: 16 })),
+      React.createElement(FolderIcon, { color: f.color, size: 52 }),
+      React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginTop: 6, lineHeight: 1.3, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.name),
+      React.createElement('div', { style: { fontSize: 11, color: C.muted } }, n === 1 ? '1 book' : n + ' books')); };
+  const folderGrid = React.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 } },
+    allFolders.map(folderTile),
+    React.createElement('div', { key: 'new', onClick: () => setFolderEdit({ id: null, name: '', color: '#f2b84b' }),
+      style: { border: `1.5px dashed ${C.line}`, borderRadius: 10, padding: '14px 6px 10px', cursor: 'pointer', minWidth: 0, boxSizing: 'border-box',
+        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: C.muted, minHeight: 96 } },
+      React.createElement('div', { style: { fontSize: 22, fontWeight: 300, lineHeight: 1 } }, '+'),
+      React.createElement('div', { style: { fontSize: 12, fontWeight: 600, marginTop: 4 } }, 'New folder')));
+  const openF = openFolder && allFolders.find(f => f.id === openFolder);
+  const folderView = openF && React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+    React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+      React.createElement('button', { onClick: () => setOpenFolder(null), style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, 'Folders'),
+      React.createElement('span', { style: { fontSize: 13, color: C.muted } }, '›'),
+      React.createElement(FolderIcon, { color: openF.color, size: 20 }),
+      React.createElement('span', { style: { fontSize: 14, fontWeight: 600, color: C.ink, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, openF.name)),
+    inFolder(openF.id).length ? shelfGrid(inFolder(openF.id), false)
+      : React.createElement('div', { style: { fontSize: 13, color: C.muted, textAlign: 'center', padding: '18px 0' } }, 'No books in this folder yet. File a book from its Edit screen.'));
+  // The folder sheet: name and colour (Cancel left, Save right). Unsorted keeps its name.
+  const saveFolderEdit = () => { const e = folderEdit; if (!e) return; const color = isColour6(e.color) ? e.color.toLowerCase() : BOOK_FOLDER_GREY, name = (e.name || '').trim();
+    if (e.id === BOOK_UNSORTED) saveFolders({ ...folders, unsorted: color });
+    else { if (!name) return;
+      if (e.id) saveFolders({ ...folders, list: folders.list.map(f => f.id === e.id ? { ...f, name, color } : f) });
+      else saveFolders({ ...folders, list: [...folders.list, { id: 'f' + Date.now().toString(36), name, color }] }); }
+    setFolderEdit(null); };
+  const deleteFolder = (id) => askConfirm('Delete this folder? Its books go back to Unsorted.', { confirmLabel: 'Delete', danger: true }).then(ok => { if (!ok) return;
+    saveFolders({ ...folders, list: folders.list.filter(f => f.id !== id) });
+    if (booksRef.current.some(b => b.folder === id)) saveBooks(booksRef.current.map(b => b.folder === id ? { ...b, folder: null } : b));
+    if (openFolder === id) setOpenFolder(null);
+    setFolderEdit(null); });
+  const fe = folderEdit, feUnsorted = fe && fe.id === BOOK_UNSORTED, feOk = fe && (feUnsorted || !!(fe.name || '').trim());
+  const folderSheet = fe && React.createElement('div', { onClick: () => setFolderEdit(null),
+    style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 100 /* under the confirm box, which "Delete folder" opens */, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
+    React.createElement('div', { onClick: e => e.stopPropagation(), style: { background: C.paper, borderRadius: 14, padding: 20, width: '100%', maxWidth: 340 } },
+      React.createElement('div', { style: { fontSize: 15, fontWeight: 700, color: C.ink, marginBottom: 12 } }, fe.id ? (feUnsorted ? 'Unsorted' : 'Edit folder') : 'New folder'),
+      !feUnsorted && React.createElement(FormField, { label: 'Name', value: fe.name, setter: (v) => setFolderEdit(prev => ({ ...prev, name: v })), placeholder: 'Folder name' }),
+      React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 4 } }, 'Colour'),
+      React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 } },
+        React.createElement('input', { type: 'color', value: isColour6(fe.color) ? fe.color : BOOK_FOLDER_GREY, 'aria-label': 'Folder colour',
+          onChange: e => { const v = e.target.value; setFolderEdit(prev => ({ ...prev, color: v })); },
+          style: { width: 44, height: 36, border: 'none', background: 'none', cursor: 'pointer', padding: 0, flexShrink: 0 } }),
+        React.createElement('input', { value: fe.color, 'aria-label': 'Folder colour hex', onChange: e => { const v = e.target.value; setFolderEdit(prev => ({ ...prev, color: v })); },
+          placeholder: '#f2b84b', autoComplete: 'off', spellCheck: false,
+          style: { flex: 1, minWidth: 0, padding: '9px 12px', borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 15, fontFamily: 'monospace', outline: 'none', boxSizing: 'border-box', color: C.ink, background: C.card } }),
+        React.createElement(FolderIcon, { color: isColour6(fe.color) ? fe.color : BOOK_FOLDER_GREY, size: 34 })),
+      React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+        (fe.id && !feUnsorted) && React.createElement('button', { onClick: () => deleteFolder(fe.id),
+          style: { background: 'none', border: 'none', color: C.wrong, cursor: 'pointer', fontSize: 12, fontWeight: 600, padding: '2px 0' } }, 'Delete folder'),
+        React.createElement('span', { style: { flex: 1 } }),
+        React.createElement('button', { onClick: () => setFolderEdit(null), style: { ...btn(C.quiet, C.ink), flex: 'unset', padding: '9px 16px' } }, 'Cancel'),
+        React.createElement('button', { onClick: saveFolderEdit, disabled: !feOk, style: { ...btn(feOk ? C.accent : C.quiet, 'white'), flex: 'unset', padding: '9px 16px' } }, 'Save'))));
+  const nZh = books.filter(isZh).length;
   return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
     React.createElement('input', { ref: fileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
       onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; addBook(f); } }),
     note,
-    React.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 } },
-          // The book you opened last comes first (books never opened keep their order, after those).
-          [...books].sort((a, b) => (b.opened || 0) - (a.opened || 0)).map(b => React.createElement('div', { key: b.id, onClick: () => { patchBook(b.id, { opened: Date.now() }); setNav({ view: 'book', bookId: b.id, ch: 0 }); },
-            style: { cursor: 'pointer', minWidth: 0 } },
-            React.createElement(BookCover, { src: covers[bookCoverKeyOf(b)], title: b.title,
-              tags: [b.last ? `CH${b.last.ch + 1}` : null, b.lang === 'zh' ? 'CN' : 'JPN', b.tr ? 'EN' : null, b.mtlFull ? 'MTL' : null].filter(Boolean) }),
-            React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginTop: 6, lineHeight: 1.35,
-              display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } }, b.title)
-          )),
-          // Add a book: an empty cover with a dashed outline, last on the shelf.
-          React.createElement('div', { key: 'add', onClick: () => !busy && fileRef.current && fileRef.current.click(), title: 'Add an EPUB book',
-            style: { cursor: busy ? 'default' : 'pointer', minWidth: 0 } },
-            React.createElement('div', { style: { width: '100%', aspectRatio: '2 / 3', borderRadius: 6, border: `1.5px dashed ${C.line}`, boxSizing: 'border-box',
-              display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.muted, fontSize: 26, fontWeight: 300 } }, '+'))
-        )
+    React.createElement('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+      pill('all', `All ${books.length}`), pill('zh', `Chinese ${nZh}`), pill('ja', `Japanese ${books.length - nZh}`), pill('folders', 'Folders')),
+    shelfTab === 'folders' ? (folderView || folderGrid)
+      : shelfGrid(shelfTab === 'zh' ? books.filter(isZh) : shelfTab === 'ja' ? books.filter(b => !isZh(b)) : books, true),
+    folderSheet
   );
 }
 
