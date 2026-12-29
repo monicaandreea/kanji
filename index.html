@@ -8825,8 +8825,10 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
     // MTL is offered where there is no book translation, where one is already saved,
     // or everywhere when "Allow MTL" is on.
     const offerMtl = own == null || saved || !!book.allowMtl;
-    // A book with no uploaded translation: "keep open" shows every saved machine translation.
-    const mtlAlways = !book.tr && !!book.tlKeepOpen && saved && !editing;
+    // "Keep translations open", while reading and in Edit mode alike: a paragraph with an
+    // uploaded translation shows that; one with only a machine translation shows the machine
+    // translation.
+    const mtlAlways = own == null && !!book.tlKeepOpen && saved;
     const showMtl = offerMtl && (tlOpen[i] || mtlAlways);
     const mv = (j, label, op) => React.createElement('button', { key: op, onClick: () => moveEn(j, op), style: tinyLink }, label);
     const arrow = (open, glyph) => React.createElement('span', { style: { fontSize: 14, lineHeight: 1, display: 'inline-block', width: 12, textAlign: 'center',
@@ -9039,7 +9041,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       hasTl && row('sw',
         React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Keep translations open', pill(book.tlKeepOpen ? 'On' : 'Off', !!book.tlKeepOpen, () => onPatch({ tlKeepOpen: !book.tlKeepOpen }), 'keep')),
         React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Allow MTL', pill(book.allowMtl ? 'On' : 'Off', !!book.allowMtl, () => onPatch({ allowMtl: !book.allowMtl }), 'mtl'))),
-      !book.tr && row('swm',
+      !hasTl && row('swm',
         React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 7 } }, 'Keep translations open', pill(book.tlKeepOpen ? 'On' : 'Off', !!book.tlKeepOpen, () => onPatch({ tlKeepOpen: !book.tlKeepOpen }), 'keep')),
         null),
       row('sw2',
