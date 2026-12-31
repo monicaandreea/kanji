@@ -77,6 +77,10 @@
   /* Book chapter: Back / Edit and Previous / Next bars that appear when you scroll up. */
   .chapbar { position: fixed; left: 0; right: 0; z-index: 55; transition: transform .18s ease, opacity .18s ease; }
   .chapbar.top { top: 0; }
+  /* The small window ("Pop out"): only the chapter. No tab bar, no chapter bars, no Back / Edit row, no star;
+     the word strip stays whatever the chapter's (hidden) bars are doing. */
+  body.pop-mode .apphead, body.pop-mode .backtotop, body.pop-mode .chapbar, body.pop-mode .chap-toprow { display: none !important; }
+  body.pop-mode.chapbars-on .wstrip { opacity: 1 !important; pointer-events: auto !important; }
   /* In a book chapter the app's tab bar stays at the top of the page as before (the chapter has its own bars). */
   body.in-chapter .apphead { position: static !important; transform: none !important; }
   /* A row of three: the two ends take equal room, so the middle one is exactly centred. */
@@ -318,6 +322,27 @@ if (_PANE === 2) {
     if (localStorage.getItem('kanji-mode') == null) { localStorage.setItem('kanji-mode', 'read'); localStorage.setItem('kanji-read-tab', 'texts'); }
   } catch (e) {}
 }
+// -- The small window ("Pop out", on a book chapter) --------------------------------------
+// A chapter in a small always-on-top window (the browser's document picture-in-picture; an
+// ordinary small window where the browser has none). That window holds a whole copy of the
+// app in a frame, opened on ?pop=<book>&ch=<chapter>, which shows nothing but the chapter:
+// _POP is that copy's { bookId, ch } and null everywhere else. It follows your settings and
+// theme, keeps its own "which tab" so the main tab's is left alone, and works on a tapped
+// word the way a phone does (the word strip). The two copies take over each other's saves
+// the way the two panes do.
+const _POP = (() => { try { const m = /[?&]pop=([^&#]+)/.exec(location.search); if (!m) return null; const c = /[?&]ch=(\d+)/.exec(location.search); return { bookId: decodeURIComponent(m[1]), ch: c ? +c[1] : 0 }; } catch (e) { return null; } })();
+if (_POP) {
+  try {
+    const own = { 'kanji-mode': 1, 'kanji-read-tab': 1 };
+    const P = Storage.prototype, g = P.getItem, st = P.setItem;
+    P.getItem = function (k) { return g.call(this, own[k] ? k + '@pop' : k); };
+    P.setItem = function (k, v) { return st.call(this, own[k] ? k + '@pop' : k, v); };
+    localStorage.setItem('kanji-mode', 'read'); localStorage.setItem('kanji-read-tab', 'books');
+    document.body.classList.add('pop-mode');
+  } catch (e) {}
+}
+const POP_LIGHT_KEY = 'kanji-pop-light', POP_DIM_KEY = 'kanji-pop-dim-secs';
+const popDimSecs = () => { let n = 30; try { const v = parseInt(localStorage.getItem(POP_DIM_KEY), 10); if (v > 0) n = v; } catch (e) {} return Math.max(5, Math.min(600, n)); };
 // Splitting, and going back to one pane, reloads the app: the screen the main pane was on
 // (a chapter, a saved text...) is handed over so it comes back there, not at the tab's start.
 const SPLIT_PLACE = 'kanji-split-place';
@@ -334,9 +359,13 @@ const _carry = (() => {
 // older list would wipe the change with its own next save). Lists kept in localStorage
 // announce themselves (the browser's "storage" event); a book chapter's notes and
 // translations are kept elsewhere, so those are announced here.
-const _paneChan = (() => { try { return (_PANE && window.BroadcastChannel) ? new BroadcastChannel('kanji-panes') : null; } catch (e) { return null; } })();
+let _paneChan = null;
 const _paneSubs = new Set();
-if (_paneChan) _paneChan.onmessage = (ev) => { _paneSubs.forEach(f => { try { f(ev.data || {}); } catch (e) {} }); };
+function paneChanOn() {
+  if (_paneChan) return;
+  try { if (!window.BroadcastChannel) return; _paneChan = new BroadcastChannel('kanji-panes'); _paneChan.onmessage = (ev) => { _paneSubs.forEach(f => { try { f(ev.data || {}); } catch (e) {} }); }; } catch (e) { _paneChan = null; }
+}
+if (_PANE || _POP) paneChanOn();   // (the main tab joins when it opens the small window)
 function paneSaid(key) { if (_paneChan) { try { _paneChan.postMessage({ key }); } catch (e) {} } }
 
 // -- In-app confirm dialog (replaces window.confirm so it works everywhere) --
@@ -2959,23 +2988,29 @@ function dockSet(who, side) {
   if ((_dock[who] || null) === (side || null)) return;
   _dock = { ..._dock, [who]: side || null }; dockApply(); dockTell();
 }
-// A word panel goes to the side by itself when the text can keep its full width next to it
-// (the right side first). Dragging it back along the bottom keeps it there until you leave
-// the chapter.
-let _dockKeepBottom = false;
-function dockAuto() {
-  if (_dock.word || _dockKeepBottom) return;
-  for (const side of ['right', 'left']) {
-    const plan = dockPlan({ ..._dock, word: side }), none = dockPlan({ ..._dock, word: null });
-    if (plan && none) {
-      const vw = document.documentElement.clientWidth, full = vw - none.ml - none.mr;
-      if (vw - plan.ml - plan.mr >= full - 0.5) { dockSet('word', side); return; }
-    }
+// A panel (the word's, or the "?" one) goes to the side by itself when there is room: the
+// text next to it keeps at least four fifths of its full width (and never less than the
+// narrowest it may be). The side the other panel is on comes first, then the right, then the
+// left. Dragging a panel back along the bottom keeps it there until you leave the chapter.
+const _dockKeep = { word: false, help: false };
+const DOCK_AUTO_SHARE = 0.8;
+function dockAutoSide(who) {
+  if (_dock[who] || _dockKeep[who]) return null;
+  const bare = dockPlan({ word: null, help: null });
+  if (!bare) return null;
+  const vw = document.documentElement.clientWidth, full = vw - bare.ml - bare.mr;
+  const other = who === 'word' ? _dock.help : _dock.word;
+  const sides = other ? [other, other === 'right' ? 'left' : 'right'] : ['right', 'left'];
+  for (const side of sides) {
+    const plan = dockPlan({ ..._dock, [who]: side });
+    if (plan && vw - plan.ml - plan.mr >= Math.max(DOCK_MIN_TEXT, full * DOCK_AUTO_SHARE) - 0.5) return side;
   }
+  return null;
 }
-function useDockAuto(on) { React.useLayoutEffect(() => { if (on) dockAuto(); }, [on]); }
+function dockAuto(who) { const side = dockAutoSide(who || 'word'); if (side) dockSet(who || 'word', side); }
+function useDockAuto(on, who) { React.useLayoutEffect(() => { if (on) dockAuto(who || 'word'); }, [on]); }
 function dockReset() {
-  _dockKeepBottom = false;
+  _dockKeep.word = false; _dockKeep.help = false;
   if (!_dock.word && !_dock.help) return;
   _dock = { word: null, help: null }; dockApply(); dockTell();
 }
@@ -3043,7 +3078,7 @@ function DockHandle({ who }) {
     else if (z === 'bottom') {
       // Back along the bottom: one panel there at a time, so it takes the place of the other.
       if (who === 'help') { if (!_dock.word && _chapCloseZh) _chapCloseZh(); } else if (_helpCloseBottom) _helpCloseBottom();
-      if (who === 'word') _dockKeepBottom = true;
+      _dockKeep[who] = true;
       dockSet(who, null);
     }
   };
@@ -3104,7 +3139,8 @@ function WordStrip({ buttons, onClose, children, extra }) {
   const [adjust, setAdjust] = React.useState(false);
   const [drag, setDrag] = React.useState(null);     // { who, dy } while one of the two is being moved
   const placeRef = React.useRef(place); placeRef.current = place;
-  const roomB = (place.bar === 'bottom' ? STRIP_BAR_H : 0) + (place.area === 'bottom' ? place.h : 0);
+  // (The small window: no bar of buttons, and the word's area always along the bottom.)
+  const roomB = _POP ? place.h : (place.bar === 'bottom' ? STRIP_BAR_H : 0) + (place.area === 'bottom' ? place.h : 0);
   React.useLayoutEffect(() => {
     const b = document.body;
     b.classList.add('wp-open');
@@ -3145,7 +3181,7 @@ function WordStrip({ buttons, onClose, children, extra }) {
   const edgeIs = place.edge || (place.bar === 'bottom' ? 'area' : 'bar');     // (only matters when they share a side)
   const barOff = (shared && edgeIs === 'area') ? place.h : 0, areaOff = (shared && edgeIs === 'bar') ? STRIP_BAR_H : 0;
   const barPos = place.bar === 'top' ? { top: barOff } : { bottom: `calc(${base} + ${barOff}px)` };
-  const areaPos = place.area === 'top' ? { top: areaOff } : { bottom: `calc(${base} + ${areaOff}px)` };
+  const areaPos = _POP ? { bottom: 0 } : place.area === 'top' ? { top: areaOff } : { bottom: `calc(${base} + ${areaOff}px)` };
   const moving = (who) => (drag && drag.who === who) ? { transform: `translateY(${drag.dy}px)`, zIndex: 59, opacity: 0.92, transition: 'none' } : null;
   const outline = adjust ? { outline: `2px dashed ${C.accentText}`, outlineOffset: -2, zIndex: 58, touchAction: 'none', cursor: 'grab' } : null;
   const edge = place.area === 'bottom' ? { top: -9 } : { bottom: -9 };   // the edge that faces the text
@@ -3157,7 +3193,7 @@ function WordStrip({ buttons, onClose, children, extra }) {
     // (Answers the finger lifting too: a tap straight after a drag does not always come through as a click.)
     adjust && React.createElement('button', { onClick: done, onPointerUp: done, className: 'wstrip-done',
       style: { ...btn(C.accent, 'white'), flex: 'unset', position: 'fixed', left: '50%', top: doneY, transform: 'translate(-50%, -50%)', zIndex: 60, padding: '10px 28px' } }, 'Done'),
-    React.createElement('div', { className: 'wstrip wstrip-bar', onPointerDown: adjust ? moveStart('bar') : undefined,
+    !_POP && React.createElement('div', { className: 'wstrip wstrip-bar', onPointerDown: adjust ? moveStart('bar') : undefined,
       style: { ...barPos, height: STRIP_BAR_H, display: 'flex', background: C.panel, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, ...outline, ...moving('bar') } },
       buttons.map(b => React.createElement('button', { key: b.key, onClick: (b.disabled || adjust) ? undefined : b.onClick, disabled: !!b.disabled, title: b.title, 'aria-label': b.title,
         style: { flex: 1, minWidth: 0, border: 'none', background: 'none', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17, fontWeight: 600, lineHeight: 1,
@@ -3171,7 +3207,13 @@ function WordStrip({ buttons, onClose, children, extra }) {
         React.createElement('div', { style: { width: 52, height: 6, borderRadius: 3, background: C.accentText } })),
       !adjust && React.createElement('div', { style: { position: 'absolute', top: 4, right: 6, display: 'flex', alignItems: 'center' } },
         extra,
-        React.createElement('button', { onClick: () => setAdjust(true), title: 'Move or resize', 'aria-label': 'Move or resize',
+        // The small window: add to my words, which becomes the tick that marks the word mastered once it is in.
+        _POP ? (() => { const add = buttons.find(b => b.key === 'add'), ms = buttons.find(b => b.key === 'master');
+            const b = (add && !add.disabled) ? add : (ms || add); if (!b) return null;
+            return React.createElement('button', { onClick: b.disabled ? undefined : b.onClick, disabled: !!b.disabled, title: b.title, 'aria-label': b.title,
+              style: { background: 'none', border: 'none', padding: 6, cursor: b.disabled ? 'default' : 'pointer', color: b.on ? C.accentText : C.muted, opacity: (b.disabled && !b.on) ? 0.35 : 1, display: 'flex', alignItems: 'center' } },
+              React.createElement(StripIcon, { name: b.icon, size: 16 })); })()
+        : React.createElement('button', { onClick: () => setAdjust(true), title: 'Move or resize', 'aria-label': 'Move or resize',
           style: { background: 'none', border: 'none', padding: 6, cursor: 'pointer', color: C.muted, display: 'flex', alignItems: 'center' } }, React.createElement(StripIcon, { name: 'adjust', size: 16 })),
         React.createElement('button', { onClick: onClose, title: 'Close', 'aria-label': 'Close',
           style: { background: 'none', border: 'none', fontSize: 15, lineHeight: 1, padding: 6, cursor: 'pointer', color: C.muted } }, '✕')),
@@ -3673,7 +3715,9 @@ function JapaneseBreakdown({ simp, trad, onOpenDict, inUserDict, divider, onTapJ
   let jp = japaneseFor(simp, trad);
   // Merge in any live-fetched character meanings; drop chars still unresolved.
   if (jp && jp.chars) {
-    const merged = jp.chars.map(c => charFills[c.word] || (c.pending ? null : c)).filter(Boolean);
+    // (A character that repeats in the word, as in 拖拖拉拉, is listed once.)
+    const seenCh = new Set();
+    const merged = jp.chars.map(c => charFills[c.word] || (c.pending ? null : c)).filter(Boolean).filter(c => { if (seenCh.has(c.word)) return false; seenCh.add(c.word); return true; });
     jp = merged.length ? { whole: jp.whole || null, chars: merged }
                        : (jp.whole ? { whole: jp.whole } : null);
   }
@@ -5225,6 +5269,14 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
         )
       )
     ),
+    // The small window ("Pop out" on a book chapter): how long before it goes dark.
+    popCan() && React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 24 } },
+      React.createElement('span', { style: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 1.35 } },
+        React.createElement('span', { style: { fontWeight: 600, color: C.ink } }, 'Small window'),
+        React.createElement('span', { style: { fontWeight: 400, fontSize: 12, color: C.muted } }, ' : seconds away before lights out')),
+      React.createElement('input', { type: 'number', min: 5, max: 600, defaultValue: popDimSecs(), 'aria-label': 'Seconds away before lights out',
+        onBlur: (e) => { const n = Math.max(5, Math.min(600, parseInt(e.target.value, 10) || 30)); e.target.value = n; try { localStorage.setItem(POP_DIM_KEY, String(n)); } catch (err) {} },
+        style: { width: 72, padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 14, outline: 'none', background: C.card, color: C.ink, boxSizing: 'border-box', textAlign: 'center' } })),
     React.createElement('div', { style: { fontSize: 14, color: C.ink, fontWeight: 600, marginBottom: 6 } }, 'Reading text size'),
     React.createElement('div', { style: { color: C.muted, fontSize: 13, marginBottom: 10, lineHeight: 1.6 } },
       'Size of processed text in the Texts and Books tabs. Change it any time.'),
@@ -6324,7 +6376,7 @@ function _backRun() {
 // Nothing is recorded before the first touch or key: browsers skip, on back, entries a
 // page adds before you have touched it. What was already open by then is recorded then.
 function backStart() {
-  if (_PANE) return;                           // side by side on a laptop: no back steps
+  if (_PANE || _POP) return;                   // side by side on a laptop, or the small window: no back steps
   if (_backLive) return;
   _backLive = true;
   try { history.pushState(_backState(0), ''); } catch (e) {}
@@ -6541,7 +6593,7 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
   React.useEffect(() => () => { clearTimeout(viewT.current); if (wideJaOpen.current && tapWordRef.current) tapWordRef.current(null); }, []);
   // The "Word strip" setting: on a screen with no room for that panel (a phone), a tapped
   // word shows in the strip, not as a pop-up over the text.
-  const stripOn = () => !!blockExtra && !sideUnder && !inPopup && stripSettingOn() && !wideBox();
+  const stripOn = () => !!blockExtra && !sideUnder && !inPopup && (_POP ? true : (stripSettingOn() && !wideBox()));   // (the small window always reads like a phone)
   const stripStep = (dir) => {
     const cur = curWord.current, card = cardRef.current;
     if (!cur || !card || !card.contains(cur)) return;
@@ -7897,6 +7949,37 @@ async function bookTlImport(book, sList, lines) {
   const ok = await bookPush(key, lines);
   return { tr, trGroups: groups, unsynced: book.unsynced || !ok };
 }
+// The small window's light: a small sun in the page's top right corner. On: after the mouse
+// has been out of the window for a while (Settings: 30 seconds unless changed), and nothing
+// else was done in it, the window goes dark: a plain dark screen, nothing on it. Coming back
+// into the window (or any key or click in it) puts the text back. Off: it never goes dark.
+function PopLights() {
+  const [on, setOn] = React.useState(() => { try { return localStorage.getItem(POP_LIGHT_KEY) !== 'off'; } catch (e) { return true; } });
+  const [dark, setDark] = React.useState(false);
+  React.useEffect(() => {
+    if (!on) { setDark(false); return; }
+    let t = null, inside = false;
+    const arm = () => { clearTimeout(t); t = setTimeout(() => setDark(true), popDimSecs() * 1000); };
+    const here = () => { inside = true; clearTimeout(t); setDark(false); };            // the mouse is in the window: no countdown
+    const left = () => { inside = false; arm(); };                                      // it left: the countdown starts
+    const did = () => { setDark(false); if (!inside) arm(); };                         // a key, the wheel, a touch: lit again, countdown over again
+    const root = document.documentElement;
+    root.addEventListener('mouseenter', here); root.addEventListener('mousemove', here, { passive: true }); root.addEventListener('mouseleave', left);
+    ['keydown', 'wheel', 'touchstart', 'pointerdown'].forEach(e => window.addEventListener(e, did, { passive: true, capture: true }));
+    arm();
+    return () => { clearTimeout(t); root.removeEventListener('mouseenter', here); root.removeEventListener('mousemove', here); root.removeEventListener('mouseleave', left);
+      ['keydown', 'wheel', 'touchstart', 'pointerdown'].forEach(e => window.removeEventListener(e, did, { capture: true })); };
+  }, [on]);
+  const toggle = () => setOn(v => { const next = !v; try { localStorage.setItem(POP_LIGHT_KEY, next ? 'on' : 'off'); } catch (e) {} return next; });
+  return React.createElement(React.Fragment, null,
+    React.createElement('button', { onClick: toggle, title: on ? 'Lights out when you are away: on' : 'Lights out when you are away: off', 'aria-label': 'Lights out when you are away', 'aria-pressed': on, className: 'pop-light',
+      style: { position: 'fixed', top: 6, right: 6, zIndex: 56, width: 30, height: 30, padding: 0, border: 'none', borderRadius: '50%', background: C.page, cursor: 'pointer',
+        display: 'flex', alignItems: 'center', justifyContent: 'center', color: on ? C.accentText : C.muted, opacity: on ? 1 : 0.6 } },
+      React.createElement('svg', { width: 20, height: 20, viewBox: '0 0 24 24', 'aria-hidden': true, style: { display: 'block' } },
+        React.createElement('circle', { cx: 12, cy: 12, r: 4, fill: on ? 'currentColor' : 'none', stroke: 'currentColor', strokeWidth: 1.8 }),
+        on && React.createElement('path', { d: 'M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', fill: 'none' }))),
+    dark && React.createElement('div', { className: 'pop-dark', 'aria-hidden': true, style: { position: 'fixed', inset: 0, zIndex: 2147483000, background: '#0d0c10' } }));
+}
 // The box for bringing text in: upload a .txt / .md file or paste, with a line under the text
 // that says what was found. withTitle adds a title to type. onSave({ lines, title }) closes
 // the box itself when it is done (it may ask a question first and leave the box open).
@@ -8121,7 +8204,41 @@ function bookAlignParas(src, en) {
 }
 
 // Where you are in Books, kept while the tab is unmounted (e.g. a dictionary trip).
-let _booksNav = (_carry && _carry.books && _carry.books.bookId) ? _carry.books : { view: 'shelf', bookId: null, ch: 0 };
+let _booksNav = _POP ? { view: 'chapter', bookId: _POP.bookId, ch: _POP.ch }
+  : (_carry && _carry.books && _carry.books.bookId) ? _carry.books : { view: 'shelf', bookId: null, ch: 0 };
+// The main tab's side of the small window.
+let _popWin = null, _popOnClosed = null, _popPoll = null;
+const popApi = () => { try { return (window.top && window.top.documentPictureInPicture) || window.documentPictureInPicture || null; } catch (e) { return window.documentPictureInPicture || null; } };
+const popCan = () => { try { return !_POP && (!!popApi() || window.matchMedia('(pointer: fine)').matches); } catch (e) { return false; } };
+function popGone(w) { if (_popWin !== w) return; _popWin = null; if (_popPoll) { clearInterval(_popPoll); _popPoll = null; } const f = _popOnClosed; _popOnClosed = null; if (f) f(); }
+function popClose() { const w = _popWin; if (!w) return; try { w.close(); } catch (e) {} popGone(w); }
+async function popOpen(bookId, ch, title, onClosed) {
+  popClose();
+  paneChanOn();
+  const url = new URL(location.pathname + '?pop=' + encodeURIComponent(bookId) + '&ch=' + ch, location.href).href;
+  let win = null;
+  const api = popApi();
+  if (api) {
+    try {
+      win = await api.requestWindow({ width: 380, height: 600 });
+      const d = win.document;
+      d.title = title || 'Reader';
+      d.documentElement.style.height = '100%';
+      d.body.style.cssText = 'margin:0;height:100%;background:' + (C.page || '#000');
+      const f = d.createElement('iframe');
+      f.src = url; f.title = title || 'Reader'; f.style.cssText = 'border:0;width:100%;height:100%;display:block';
+      d.body.appendChild(f);
+      const w = win; w.addEventListener('pagehide', () => popGone(w));
+    } catch (e) { win = null; }
+  }
+  if (!win) {
+    try { win = window.open(url, 'kanji-pop', 'popup=yes,width=380,height=600'); } catch (e) { win = null; }
+    if (win) { const w = win; _popPoll = setInterval(() => { if (w.closed) popGone(w); }, 800); }
+  }
+  if (!win) return false;
+  _popWin = win; _popOnClosed = onClosed || null;
+  return true;
+}
 
 async function bookLocalPut(key, val) {
   try { const db = await idbOpen(); const r = await idbSet(db, key, val); paneSaid(key); return r; } catch { return false; }
@@ -8352,7 +8469,7 @@ function BookCover({ src, title, width, tags }) {
 
 // One chapter, rendered with the same reader as saved texts. Remembers the
 // paragraph you are on and returns to it.
-function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps, notesOnly, embedded, onClose, onGoPara, backLabel, found, onStudyFromText }) {
+function BookChapter({ onPopOut, book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps, notesOnly, embedded, onClose, onGoPara, backLabel, found, onStudyFromText }) {
   const [paras, setParas] = React.useState(undefined); // undefined = loading, null = unavailable
   const [editing, setEditing] = React.useState(false);   // Edit mode: line the uploaded translation up
   const boxRef = React.useRef(null);
@@ -8433,6 +8550,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   const helpRef = React.useRef(null);
   useWidePanelRoom(helpRef, helpMode === 'bottom');
   useDockHeight(helpRef, 'help', helpMode === 'dock');
+  useDockAuto(!!help && !!helpWide, 'help');   // to the side by itself when there is room, like the word panel
   // A word panel opening along the bottom takes that place.
   React.useEffect(() => {
     if (notesOnly || embedded) return;
@@ -8449,7 +8567,7 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
   // Opening along the bottom takes that place from a word panel there (a docked one stays).
   const helpTakeBottom = () => {
     const w = (!notesOnly && !embedded && _chapWide) ? _chapWide() : null;   // (measured now, not at the last draw)
-    if (!w || _dock.help || _dock.word) return;
+    if (!w || _dock.help || _dock.word || dockAutoSide('help')) return;   // (about to go to the side: the bottom stays the word panel's)
     if (_chapCloseZh) _chapCloseZh();
   };
   const helpPara = (i) => ((paras && paras[i]) || '').replace(/^zh>\s?/, '').trim();
@@ -9140,7 +9258,9 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
       barInner([
         React.createElement('button', { key: 'b', onClick: onBack, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, whiteSpace: 'nowrap' } }, backLabel || '← Back'),
         React.createElement('div', { key: 't', style: { flex: 1, minWidth: 0, textAlign: 'center', fontSize: 12, color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, book.chapters[ch]),
-        React.createElement('button', { key: 'e', onClick: toggleEditing, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit')])),
+        React.createElement('span', { key: 'e', style: { display: 'inline-flex', alignItems: 'center', gap: 14 } },
+          (onPopOut && popCan()) && React.createElement('button', { onClick: onPopOut, tabIndex: bars ? 0 : -1, title: 'Read this chapter in a small window that stays on top', style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: C.muted, whiteSpace: 'nowrap' } }, 'Pop out'),
+          React.createElement('button', { onClick: toggleEditing, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit'))])),
     React.createElement('div', { key: 'bottom', className: 'chapbar bottom', 'aria-hidden': !footOn, ref: footBarRef,
       style: { background: C.paper, borderTop: `1px solid ${C.line}`, padding: '8px 0', transform: footOn ? 'none' : 'translateY(110%)', opacity: footOn ? 1 : 0, pointerEvents: footOn ? 'auto' : 'none' } },
       barInner([
@@ -9163,12 +9283,16 @@ function BookChapter({ book, ch, onBack, onGo, onPos, onPatch, onOrganise, reade
               style: { background: C.card, border: `1px solid ${lit ? C.gold : C.line}`, borderRadius: 6, padding: '6px 12px', fontSize: 12,
                 fontWeight: lit ? 600 : 400, cursor: off ? 'default' : 'pointer', color: off ? C.line : lit ? C.goldText : C.muted } }, label);
           }))
-      : React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
+      : React.createElement('div', { className: 'chap-toprow', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement('button', { onClick: onBack,
             style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, backLabel || '← Back'),
-          paras && React.createElement('button', { onClick: toggleEditing,
-            style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0,
-              color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit')),
+          paras && React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 14 } },
+            // "Pop out": this chapter in a small window that stays on top of your other windows.
+            (onPopOut && popCan()) && React.createElement('button', { onClick: onPopOut, title: 'Read this chapter in a small window that stays on top',
+              style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: C.muted } }, 'Pop out'),
+            React.createElement('button', { onClick: toggleEditing,
+              style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0,
+                color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit'))),
     editing
       ? React.createElement('input', { value: eTitle, onChange: e => setETitle(e.target.value), autoComplete: 'off', spellCheck: false,
           style: { width: '100%', fontSize: 15, fontWeight: 600, color: C.ink, background: C.card, border: `1px solid ${C.line}`,
@@ -9220,9 +9344,9 @@ function BookOrganise({ book, busy, onBack, onPatch, onAuto, onRemoveTl, onAddCh
   const [adding, setAdding] = React.useState(false);   // the "Add chapter" box
   const [imp, setImp] = React.useState(null);          // importing a translation for these chapters (a box's)
   const [mtl, setMtl] = React.useState({});            // chapter -> { done, total } paragraphs with a machine translation (this device)
-  // Room for the MTL tag inside the row? Judged by how wide this page really is (not the
-  // window: the page can be a narrow column in a wide window). Otherwise the tag goes on a
-  // line underneath.
+  // A roomy page? Judged by how wide this page really is (not the window: the page can be a
+  // narrow column in a wide window). On a narrow one "No translation" is shortened to "No TL",
+  // so the MTL tag fits in the row.
   const rootRef = React.useRef(null);
   const vwNow = useViewW();
   const [roomy, setRoomy] = React.useState(false);
@@ -9375,7 +9499,8 @@ function BookOrganise({ book, busy, onBack, onPatch, onAuto, onRemoveTl, onAddCh
         style: { touchAction: 'none', color: C.muted, fontSize: 14, padding: '6px 8px', margin: '-4px 0', lineHeight: 1, letterSpacing: -2 } }, '⋮⋮'),
       React.createElement('span', { style: { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, title),
       tag || null,
-      count != null && React.createElement('span', { style: { fontSize: 10, color: C.muted, flexShrink: 0 } }, count),
+      // (A narrow page with an MTL tag on the chip: the paragraph count gives way, so the title keeps some room.)
+      (count != null && (roomy || !tag)) && React.createElement('span', { style: { fontSize: 10, color: C.muted, flexShrink: 0 } }, count),
       right || null);
   };
   // A line between boxes. While a chapter of the book is dragged over one it would move to,
@@ -9429,12 +9554,10 @@ function BookOrganise({ book, busy, onBack, onPatch, onAuto, onRemoveTl, onAddCh
             React.createElement('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 } },
               g.s.map(i => chip('s', i, book.chapters[i], sCount(i), canHide ? miniBtn('hide', 'Hide this chapter', () => hide(i), React.createElement(EyeOffIcon, { size: 14 })) : null))),
             React.createElement('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 } },
-              g.e.length ? g.e.map((j, k) => chip('e', j, book.tr.titles[j], eCount(j), React.createElement(React.Fragment, null, xBtn(j), k === 0 ? up : null), (k === 0 && roomy && ml) ? mtlTag(ml) : null))
+              g.e.length ? g.e.map((j, k) => chip('e', j, book.tr.titles[j], eCount(j), React.createElement(React.Fragment, null, xBtn(j), k === 0 ? up : null), (k === 0 && ml) ? mtlTag(roomy ? ml : ml.replace(/^MTL (?=\d)/, '')) : null))
                 : React.createElement('div', { style: { border: `1px dashed ${C.line}`, borderRadius: 6, padding: '6px 8px', fontSize: 11.5, color: C.muted, display: 'flex', alignItems: 'center', gap: 4 } },
-                    (roomy && ml) ? mtlTag(ml) : null,
-                    React.createElement('span', { style: { flex: 1, minWidth: 0, textAlign: 'center', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, 'No translation'), up),
-              // (on a narrow screen: a line of its own, so the row never gets too wide)
-              (ml && !roomy) && React.createElement('div', { style: { fontSize: 10, fontWeight: 600, color: C.muted, letterSpacing: 0.3, padding: '0 2px', textAlign: 'right' } }, ml))),
+                    ml ? mtlTag(ml) : null,
+                    React.createElement('span', { style: { flex: 1, minWidth: 0, textAlign: 'center', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, roomy ? 'No translation' : 'No TL'), up))),
           (g.e.length > 0 && S != null && E != null && (g.s.length > 1 || g.e.length > 1 || S !== E)) && React.createElement('div', {
             style: { fontSize: 11, color: S !== E ? C.wrong : C.muted, padding: '3px 4px 0' } }, `${S} paragraphs ↔ ${E}`));
       }),
@@ -9493,11 +9616,13 @@ function BooksMode({ readerProps, onStudyFromText }) {
   const [folders, setFoldersState] = React.useState(() => bookFoldersNorm(localGet(BOOK_FOLDERS_KEY)));
   const saveFolders = (next) => { setFoldersState(next); storageSet(BOOK_FOLDERS_KEY, next); };
   const [folderEdit, setFolderEdit] = React.useState(null);   // { id | null (new), name, color }
+  const [folderPick, setFolderPick] = React.useState(false);  // the folder list on a book's Edit screen is open
+  const [popped, setPopped] = React.useState(null);           // the book whose chapter is open in the small window
   React.useEffect(() => { let alive = true; storageGetPullOnly(BOOK_FOLDERS_KEY).then(v => { if (alive && v && typeof v === 'object') setFoldersState(bookFoldersNorm(v)); }).catch(() => {}); return () => { alive = false; }; }, []);
   // Two panes: the book list (with reading places and note counts) saved by the other one.
   React.useEffect(() => {
-    if (!_PANE) return;
     const on = (ev) => {
+      if (!(_PANE || _POP || _popWin)) return;   // (two panes, or the small window and its main tab)
       if (ev.key !== BOOKS_KEY || ev.storageArea !== localStorage) return;
       const v = localGet(BOOKS_KEY);
       if (Array.isArray(v)) { booksRef.current = v; setBooksState(v); }
@@ -9598,7 +9723,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
     });
     return () => { alive = false; };
   }, [nav.view, nav.bookId, jobOn, syncTick]);
-  const openBookEdit = (book) => { setError(''); setBookEdit({ title: book.title || '', author: book.author || '', cover: null, folder: bookFolderOf(book, folders) }); };
+  const openBookEdit = (book) => { setError(''); setFolderPick(false); setBookEdit({ title: book.title || '', author: book.author || '', cover: null, folder: bookFolderOf(book, folders) }); };
   const pickCover = async (file) => {
     if (!file) return;
     const data = await epubCover(new Uint8Array(await file.arrayBuffer()), file.type);
@@ -9839,7 +9964,30 @@ function BooksMode({ readerProps, onStudyFromText }) {
         if (nav.from === 'search') { setSearch(s => (s && s.bookId === book.id) ? { ...s, open: true } : s); return; }
     };
     chapBackRef.current = chapterBack;
-    return React.createElement(BookChapter, { key: book.id + ':' + nav.ch, book, ch: nav.ch, readerProps, onStudyFromText,
+    // In the small window: this page waits with a quiet card. Closing the window (or "Bring
+    // it back here") puts the text back, at the chapter and place the small window had reached.
+    const popOut = async () => {
+      const id = book.id;
+      const ok = await popOpen(id, nav.ch, book.title, () => {
+        setPopped(null);
+        const b = booksRef.current.find(x => x.id === id);
+        if (b && _booksNav.view === 'chapter' && _booksNav.bookId === id) setNav({ view: 'chapter', bookId: id, ch: (b.last && bookNo(b, b.last.ch)) ? b.last.ch : _booksNav.ch });
+      });
+      if (ok) setPopped(id); else setError('The small window could not be opened. Your browser may be blocking pop-ups for this page.');
+    };
+    if (popped === book.id && !_POP) {
+      const at = (book.last && bookNo(book, book.last.ch)) ? book.last.ch : nav.ch;
+      return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+        React.createElement('div', { style: { display: 'flex' } },
+          React.createElement('button', { onClick: chapterBack, style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back')),
+        React.createElement('div', { style: { fontSize: 15, fontWeight: 700, color: C.ink, textAlign: 'center' } }, book.chapters[at]),
+        React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: '40px 18px', textAlign: 'center' } },
+          React.createElement('svg', { width: 28, height: 28, viewBox: '0 0 24 24', fill: 'none', stroke: C.muted, strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, style: { display: 'block', margin: '0 auto' } },
+            React.createElement('rect', { x: 3, y: 5, width: 18, height: 14, rx: 2 }), React.createElement('rect', { x: 12, y: 11, width: 7, height: 6, rx: 1, fill: C.muted, stroke: 'none' })),
+          React.createElement('div', { style: { fontSize: 13, color: C.muted, margin: '10px 0 14px' } }, 'This chapter is open in the small window.'),
+          React.createElement('button', { onClick: popClose, style: { background: C.paper, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 8, padding: '8px 16px', fontSize: 13, cursor: 'pointer' } }, 'Bring it back here')));
+    }
+    return React.createElement(BookChapter, { key: book.id + ':' + nav.ch, book, ch: nav.ch, readerProps, onStudyFromText, onPopOut: _POP ? null : popOut,
       backLabel: nav.from === 'search' ? '← Back to search' : undefined,
       found: (nav.from === 'search' && nav.hit && nav.hit.ch === nav.ch) ? nav.hit : undefined,
       onBack: chapterBack,
@@ -10040,15 +10188,26 @@ function BooksMode({ readerProps, onStudyFromText }) {
             React.createElement('button', { onClick: () => !busy && setBookEdit(null), style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕')),
           React.createElement(FormField, { label: 'Title *', value: bookEdit.title, setter: (v) => setBookEdit(prev => ({ ...prev, title: v })), placeholder: 'Title', clearError: () => setError('') }),
           React.createElement(FormField, { label: 'Author', value: bookEdit.author, setter: (v) => setBookEdit(prev => ({ ...prev, author: v })), placeholder: 'Author', clearError: () => setError('') }),
-          // Folder: the one folder this book is filed in.
-          React.createElement('div', { style: { marginBottom: 14 } },
-            React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 4 } }, 'Folder'),
-            React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', borderRadius: 8, border: `1px solid ${C.line}`, background: C.card, boxSizing: 'border-box' } },
-              React.createElement(FolderIcon, { size: 20, color: bookEdit.folder === BOOK_UNSORTED ? folders.unsorted : ((folders.list.find(f => f.id === bookEdit.folder) || {}).color || folders.unsorted) }),
-              React.createElement('select', { value: bookEdit.folder || BOOK_UNSORTED, onChange: (e) => { const v = e.target.value; setBookEdit(prev => ({ ...prev, folder: v })); },
-                style: { flex: 1, minWidth: 0, padding: '10px 0', border: 'none', outline: 'none', background: 'transparent', color: C.ink, fontSize: 16, cursor: 'pointer' } },
-                React.createElement('option', { value: BOOK_UNSORTED }, 'Unsorted'),
-                folders.list.map(f => React.createElement('option', { key: f.id, value: f.id }, f.name))))),
+          // Folder: the one folder this book is filed in. (A list drawn in the theme's colours;
+          // the system's own dropdown ignores them and was hard to read.)
+          (() => {
+            const cur = bookEdit.folder || BOOK_UNSORTED;
+            const opts = [{ id: BOOK_UNSORTED, name: 'Unsorted', color: folders.unsorted }, ...folders.list];
+            const now = opts.find(f => f.id === cur) || opts[0];
+            const line = (f, on, onClick, last) => React.createElement('button', { key: f.id, type: 'button', onClick,
+              style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', padding: '10px 12px', border: 'none', cursor: 'pointer',
+                background: on ? C.paperDark : 'transparent', color: C.ink, fontSize: 16 } },
+              React.createElement(FolderIcon, { size: 20, color: f.color }),
+              React.createElement('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: on ? 600 : 400 } }, f.name),
+              last);
+            return React.createElement('div', { style: { marginBottom: 14 } },
+              React.createElement('div', { style: { fontSize: 12, fontWeight: 600, color: C.ink, marginBottom: 4 } }, 'Folder'),
+              React.createElement('div', { style: { borderRadius: 8, border: `1px solid ${C.line}`, background: C.card, overflow: 'hidden' } },
+                line(now, false, () => setFolderPick(o => !o), React.createElement('span', { 'aria-hidden': true, style: { fontSize: 11, color: C.muted } }, folderPick ? '▴' : '▾')),
+                folderPick && React.createElement('div', { style: { borderTop: `1px solid ${C.line}`, maxHeight: 220, overflowY: 'auto' } },
+                  opts.map(f => line(f, f.id === now.id, () => { setBookEdit(prev => ({ ...prev, folder: f.id })); setFolderPick(false); },
+                    f.id === now.id ? React.createElement('span', { 'aria-hidden': true, style: { fontSize: 12, color: C.accentText } }, '✓') : null)))));
+          })(),
           React.createElement('input', { ref: coverFileRef, type: 'file', accept: 'image/*', style: { display: 'none' },
             onChange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; pickCover(f); } }),
           React.createElement('input', { ref: trFileRef, type: 'file', accept: '.epub,application/epub+zip', style: { display: 'none' },
@@ -10601,7 +10760,7 @@ function App() {
     return next;
   });
   const [colorWords, setColorWordsState] = useState(() => localStorage.getItem(COLOR_WORDS_KEY) === 'on');
-  const [wideRead, setWideReadState] = useState(() => localStorage.getItem(WIDE_READ_KEY) === 'on');
+  const [wideRead, setWideReadState] = useState(() => !_POP && localStorage.getItem(WIDE_READ_KEY) === 'on');
   const toggleWideRead = () => setWideReadState(v => { const next = !v; try { localStorage.setItem(WIDE_READ_KEY, next ? 'on' : 'off'); } catch {} return next; });
   const [wordStrip, setWordStripState] = useState(stripSettingOn);
   const toggleWordStrip = () => setWordStripState(v => { const next = !v; try { localStorage.setItem(STRIP_KEY, next ? 'on' : 'off'); } catch {} return next; });
@@ -10892,8 +11051,8 @@ function App() {
   // Two panes: whatever the other one saves (a word, progress, a text...) is taken over the
   // moment it is saved, so neither pane ever saves over the other's change.
   useEffect(() => {
-    if (!_PANE) return;
     const on = (ev) => {
+      if (!(_PANE || _POP || _popWin)) return;   // (two panes, or the small window and its main tab)
       if (ev.storageArea !== localStorage || !ev.key) return;
       const k = ev.key, v = localGet(k);
       if (k === WORDS_KEY) { if (Array.isArray(v)) setItems(v); }
@@ -11704,7 +11863,8 @@ function App() {
       })(),
       mode==='kanji' && React.createElement(KanjiMode, { wide: dictWide, viewW, items, zhWords, onEditWord:setEditWordTarget, onPopupKanji:setKanjiPopup, search:dictSearch, setSearch:setDictSearch, returnTo:dictReturnRef.current, onReturn:returnFromDictionary, openKanjiChar:dictOpenKanji, onOpenKanjiDone:()=>setDictOpenKanji(null) })
     ),
-    (mode==='words' || mode==='read' || mode==='kanji') && React.createElement(BackToTop, null)
+    (mode==='words' || mode==='read' || mode==='kanji') && React.createElement(BackToTop, null),
+    _POP && React.createElement(PopLights, null)
   );
 }
 
