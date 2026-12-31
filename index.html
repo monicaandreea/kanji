@@ -312,7 +312,15 @@ const { useState, useEffect, useRef } = React;
 // all of this; 1 for the main pane; 2 for the side pane.
 const SPLIT_FLAG = 'kanji-split';             // sessionStorage: this browser tab is split (gone when it is closed)
 const _PANE = (() => { try { if (window.parent === window) return 0; const m = /[?&]pane=([12])\b/.exec(location.search); return m ? +m[1] : 0; } catch (e) { return 0; } })();
-const _SPLIT = (() => { try { return !_PANE && window.parent === window && sessionStorage.getItem(SPLIT_FLAG) === '1'; } catch (e) { return false; } })();
+// The left bar (a computer with "Wide layout" on): the tabs as small icons in a bar down the
+// left edge, in place of each pane's top bar. It lives in the same shell as the two panes,
+// so with it the app runs in that shell with one pane too (_SPLIT: this page is the shell).
+const SPLIT_KEEP2 = 'kanji-split-keep2';      // sessionStorage: going back to one pane, keeping the side pane's screen
+const railWanted = () => { try { return localStorage.getItem('kanji-wide-read') === 'on' && window.innerWidth >= 900 && window.matchMedia('(pointer: fine)').matches; } catch (e) { return false; } };
+const splitIsOn = () => { try { return sessionStorage.getItem(SPLIT_FLAG) === '1'; } catch (e) { return false; } };
+const _SPLIT = (() => { try { return !_PANE && window.parent === window && !/[?&]pop=/.test(location.search) && (splitIsOn() || railWanted()); } catch (e) { return false; } })();
+const _DUAL = _PANE ? splitIsOn() : false;    // this pane has a neighbour
+const toShell = (m) => { try { window.parent.postMessage(m, location.origin); } catch (e) {} };
 // The side pane keeps its own "which tab was I on", so the two do not overwrite each other's.
 if (_PANE === 2) {
   try {
@@ -320,6 +328,7 @@ if (_PANE === 2) {
     const P = Storage.prototype, g = P.getItem, st = P.setItem;
     P.getItem = function (k) { return g.call(this, own[k] ? k + '@2' : k); };
     P.setItem = function (k, v) { return st.call(this, own[k] ? k + '@2' : k, v); };
+    window.__rawSet = (k, v) => st.call(localStorage, k, v);   // (handing this pane's tab to the main one)
     if (localStorage.getItem('kanji-mode') == null) { localStorage.setItem('kanji-mode', 'read'); localStorage.setItem('kanji-read-tab', 'texts'); }
   } catch (e) {}
 }
@@ -342,7 +351,7 @@ if (_POP) {
     document.body.classList.add('pop-mode');
   } catch (e) {}
 }
-const POP_LIGHT_KEY = 'kanji-pop-light', POP_DIM_KEY = 'kanji-pop-dim-secs';
+const POP_LIGHT_KEY = 'kanji-pop-light', POP_DIM_KEY = 'kanji-pop-dim-secs', POP_STRIP_H_KEY = 'kanji-pop-strip-h';
 const popDimSecs = () => { let n = 15; try { const v = parseInt(localStorage.getItem(POP_DIM_KEY), 10); if (v > 0) n = v; } catch (e) {} return Math.max(5, Math.min(600, n)); };
 // Splitting, and going back to one pane, reloads the app: the screen the main pane was on
 // (a chapter, a saved text...) is handed over so it comes back there, not at the tab's start.
@@ -3151,8 +3160,22 @@ function WordStrip({ buttons, onClose, children, extra }) {
   const cornerRef = React.useRef(null);
   const [corner, setCorner] = React.useState({ w: 46, h: 28 });
   React.useLayoutEffect(() => { const el = cornerRef.current; if (!el) return; const w = el.offsetWidth, h = el.offsetHeight; if (w && (w !== corner.w || h !== corner.h)) setCorner({ w, h }); });
+  // The small window: its strip has a height of its own (kept apart from the app's), changed by
+  // dragging the strip's top edge: a faint grip on the border, which takes no room.
+  const popClamp = (n) => Math.max(64, Math.min(Math.round(window.innerHeight * 0.7), Math.round(n)));
+  const [popH, setPopH] = React.useState(() => { let n = 0; try { n = parseInt(localStorage.getItem(POP_STRIP_H_KEY), 10) || 0; } catch (e) {} return n > 0 ? n : place.h; });
+  const popSize = (e) => {
+    if (e.button != null && e.button > 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const y0 = e.clientY, h0 = popClamp(popH); let last = h0;
+    const move = (ev) => { last = popClamp(h0 + (y0 - ev.clientY)); setPopH(last); };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      try { localStorage.setItem(POP_STRIP_H_KEY, String(last)); } catch (err) {} };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  };
+  const areaH = _POP ? popClamp(popH) : place.h;
   // (The small window: no bar of buttons, and the word's area always along the bottom.)
-  const roomB = _POP ? place.h : (place.bar === 'bottom' ? STRIP_BAR_H : 0) + (place.area === 'bottom' ? place.h : 0);
+  const roomB = _POP ? areaH : (place.bar === 'bottom' ? STRIP_BAR_H : 0) + (place.area === 'bottom' ? place.h : 0);
   React.useLayoutEffect(() => {
     const b = document.body;
     b.classList.add('wp-open');
@@ -3212,7 +3235,10 @@ function WordStrip({ buttons, onClose, children, extra }) {
           color: b.tint || (b.on ? C.accentText : C.ink), opacity: (b.disabled && !b.on) ? 0.3 : 1, cursor: b.disabled ? 'default' : 'pointer', pointerEvents: adjust ? 'none' : undefined } },
         b.icon ? React.createElement(StripIcon, { name: b.icon }) : b.label))),
     React.createElement('div', { className: 'wstrip wstrip-area', onPointerDown: adjust ? moveStart('area') : undefined,
-      style: { ...areaPos, height: place.h, background: C.panel, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, display: 'flex', flexDirection: 'column', ...outline, ...moving('area') } },
+      style: { ...areaPos, height: areaH, background: C.panel, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, display: 'flex', flexDirection: 'column', ...outline, ...moving('area') } },
+      _POP && React.createElement('div', { className: 'wstrip-grip', onPointerDown: popSize, title: 'Drag to change the height',
+        style: { position: 'absolute', left: 0, right: 0, top: -6, height: 12, cursor: 'ns-resize', touchAction: 'none', zIndex: 2, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+        React.createElement('div', { style: { width: 36, height: 3, borderRadius: 2, background: C.muted, opacity: 0.45 } })),
       // Adjust mode: the edge facing the text is the handle that changes the height.
       adjust && React.createElement('div', { className: 'wstrip-size', onPointerDown: sizeStart, title: 'Drag to change the height',
         style: { position: 'absolute', left: 0, right: 0, height: 22, ...edge, display: 'flex', alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'ns-resize', zIndex: 1 } },
@@ -6393,7 +6419,7 @@ function _backRun() {
 // Nothing is recorded before the first touch or key: browsers skip, on back, entries a
 // page adds before you have touched it. What was already open by then is recorded then.
 function backStart() {
-  if (_PANE || _POP) return;                   // side by side on a laptop, or the small window: no back steps
+  if ((_PANE && _DUAL) || _POP) return;        // side by side on a laptop, or the small window: no back steps
   if (_backLive) return;
   _backLive = true;
   try { history.pushState(_backState(0), ''); } catch (e) {}
@@ -7477,6 +7503,26 @@ function CalendarPlusIcon({ size }) {
     strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
     React.createElement('path', { d: 'M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM8 3v4M16 3v4M4 10h16M12 13v5M9.5 15.5h5' }));
 }
+// The left bar's icons (thin lines, in the bar's own text colour).
+function RailIcon({ name, size }) {
+  const e = React.createElement, sv = (...kids) => e('svg', { width: size || 20, height: size || 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true }, ...kids);
+  if (name === 'study') return sv(e('rect', { x: 3, y: 7, width: 13, height: 14, rx: 2 }), e('path', { d: 'M8 7V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-3' }));
+  if (name === 'words') return sv(e('path', { d: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01' }));
+  if (name === 'texts') return sv(e('rect', { x: 5, y: 3, width: 14, height: 18, rx: 2 }), e('path', { d: 'M9 8h6M9 12h6M9 16h4' }));
+  if (name === 'books') return sv(e('path', { d: 'M5 4.5A1.5 1.5 0 0 1 6.5 3H19v14H6.5A1.5 1.5 0 0 0 5 18.5z' }), e('path', { d: 'M5 18.5A2.5 2.5 0 0 0 7.5 21H19v-4' }));
+  if (name === 'kanji') return sv(e('circle', { cx: 10.5, cy: 10.5, r: 6.5 }), e('path', { d: 'M15.5 15.5L21 21' }));
+  if (name === 'account') return sv(e('circle', { cx: 12, cy: 12, r: 3 }), e('path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z' }));
+  if (name === 'left') return sv(e('path', { d: 'M14.5 6l-6 6 6 6' }));
+  if (name === 'right') return sv(e('path', { d: 'M9.5 6l6 6-6 6' }));
+  return null;
+}
+// "Pop out": a window with a small one inside it.
+function PopIcon({ size }) {
+  return React.createElement('svg', { width: size || 16, height: size || 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
+    React.createElement('rect', { x: 3, y: 5, width: 18, height: 14, rx: 2 }),
+    React.createElement('rect', { x: 12, y: 11.5, width: 6.5, height: 5, rx: 1, fill: 'currentColor', stroke: 'none' }));
+}
 function SplitIcon({ size }) {
   return React.createElement('svg', { width: size || 15, height: size || 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' }, 'aria-hidden': true },
@@ -8225,6 +8271,22 @@ let _booksNav = _POP ? { view: 'chapter', bookId: _POP.bookId, ch: _POP.ch }
   : (_carry && _carry.books && _carry.books.bookId) ? _carry.books : { view: 'shelf', bookId: null, ch: 0 };
 // The main tab's side of the small window.
 let _popWin = null, _popOnClosed = null, _popPoll = null;
+// _popBook: the book whose chapter is in the small window. When that window closes (either
+// way: its "back to tab" or its cross), the main tab goes to that chapter, at the place the
+// small window had reached, wherever in the app you had gone meanwhile. _popToBooks (set by
+// the app) shows the Books tab; _popSub (set by the Books screen while it is up) redraws it.
+let _popBook = null, _popToBooks = null, _popSub = null;
+function popReturn(id) {
+  _popBook = null;
+  let b = null;
+  try { b = (JSON.parse(localStorage.getItem(BOOKS_KEY) || '[]') || []).find(x => x && x.id === id) || null; } catch (e) {}
+  if (b) {
+    const keep = (_booksNav && _booksNav.view === 'chapter' && _booksNav.bookId === id) ? _booksNav.ch : 0;
+    _booksNav = { view: 'chapter', bookId: id, ch: (b.last && bookNo(b, b.last.ch)) ? b.last.ch : keep };
+  }
+  if (_popSub) _popSub(_booksNav);
+  if (b && _popToBooks) _popToBooks();
+}
 const popApi = () => { try { return (window.top && window.top.documentPictureInPicture) || window.documentPictureInPicture || null; } catch (e) { return window.documentPictureInPicture || null; } };
 const popCan = () => { try { return !_POP && (!!popApi() || window.matchMedia('(pointer: fine)').matches); } catch (e) { return false; } };
 function popGone(w) { if (_popWin !== w) return; _popWin = null; if (_popPoll) { clearInterval(_popPoll); _popPoll = null; } const f = _popOnClosed; _popOnClosed = null; if (f) f(); }
@@ -8253,7 +8315,7 @@ async function popOpen(bookId, ch, title, onClosed) {
     if (win) { const w = win; _popPoll = setInterval(() => { if (w.closed) popGone(w); }, 800); }
   }
   if (!win) return false;
-  _popWin = win; _popOnClosed = onClosed || null;
+  _popWin = win; _popBook = bookId; _popOnClosed = () => { popReturn(bookId); if (onClosed) onClosed(); };
   return true;
 }
 
@@ -9276,8 +9338,8 @@ function BookChapter({ onPopOut, book, ch, onBack, onGo, onPos, onPatch, onOrgan
       barInner([
         React.createElement('button', { key: 'b', onClick: onBack, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, whiteSpace: 'nowrap' } }, backLabel || '← Back'),
         React.createElement('div', { key: 't', style: { flex: 1, minWidth: 0, textAlign: 'center', fontSize: 12, color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, book.chapters[ch]),
-        React.createElement('span', { key: 'e', style: { display: 'inline-flex', alignItems: 'center', gap: 14 } },
-          (onPopOut && popCan()) && React.createElement('button', { onClick: onPopOut, tabIndex: bars ? 0 : -1, title: 'Read this chapter in a small window that stays on top', style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: C.muted, whiteSpace: 'nowrap' } }, 'Pop out'),
+        React.createElement('span', { key: 'e', style: { display: 'inline-flex', flexDirection: 'row-reverse', alignItems: 'center', gap: 12 } },
+          (onPopOut && popCan()) && React.createElement('button', { onClick: onPopOut, tabIndex: bars ? 0 : -1, title: 'Pop out: read this chapter in a small window that stays on top', 'aria-label': 'Pop out', style: { background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: C.muted, display: 'flex' } }, React.createElement(PopIcon, { size: 16 })),
           React.createElement('button', { onClick: toggleEditing, tabIndex: bars ? 0 : -1, style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit'))])),
     React.createElement('div', { key: 'bottom', className: 'chapbar bottom', 'aria-hidden': !footOn, ref: footBarRef,
       style: { background: C.paper, borderTop: `1px solid ${C.line}`, padding: '8px 0', transform: footOn ? 'none' : 'translateY(110%)', opacity: footOn ? 1 : 0, pointerEvents: footOn ? 'auto' : 'none' } },
@@ -9304,10 +9366,10 @@ function BookChapter({ onPopOut, book, ch, onBack, onGo, onPos, onPatch, onOrgan
       : React.createElement('div', { className: 'chap-toprow', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement('button', { onClick: onBack,
             style: { background: 'none', border: 'none', color: C.pageLink, fontSize: 13, cursor: 'pointer', padding: 0 } }, backLabel || '← Back'),
-          paras && React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 14 } },
-            // "Pop out": this chapter in a small window that stays on top of your other windows.
-            (onPopOut && popCan()) && React.createElement('button', { onClick: onPopOut, title: 'Read this chapter in a small window that stays on top',
-              style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: C.pageLink } }, 'Pop out'),
+          paras && React.createElement('span', { style: { display: 'inline-flex', flexDirection: 'row-reverse', alignItems: 'center', gap: 12 } },
+            // "Pop out" (the icon after Edit): this chapter in a small window that stays on top of your other windows.
+            (onPopOut && popCan()) && React.createElement('button', { onClick: onPopOut, title: 'Pop out: read this chapter in a small window that stays on top', 'aria-label': 'Pop out',
+              style: { background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: C.pageLink, display: 'flex' } }, React.createElement(PopIcon, { size: 16 })),
             React.createElement('button', { onClick: toggleEditing,
               style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0,
                 color: (trInfo && trInfo.differ) ? C.wrong : C.pageLink } }, 'Edit'))),
@@ -9635,7 +9697,8 @@ function BooksMode({ readerProps, onStudyFromText }) {
   const saveFolders = (next) => { setFoldersState(next); storageSet(BOOK_FOLDERS_KEY, next); };
   const [folderEdit, setFolderEdit] = React.useState(null);   // { id | null (new), name, color }
   const [folderPick, setFolderPick] = React.useState(false);  // the folder list on a book's Edit screen is open
-  const [popped, setPopped] = React.useState(null);           // the book whose chapter is open in the small window
+  const [popped, setPopped] = React.useState(_popBook);       // the book whose chapter is open in the small window
+  React.useEffect(() => { _popSub = (n) => { setPopped(_popBook); setNavState(n); }; return () => { _popSub = null; }; }, []);
   React.useEffect(() => { let alive = true; storageGetPullOnly(BOOK_FOLDERS_KEY).then(v => { if (alive && v && typeof v === 'object') setFoldersState(bookFoldersNorm(v)); }).catch(() => {}); return () => { alive = false; }; }, []);
   // Two panes: the book list (with reading places and note counts) saved by the other one.
   React.useEffect(() => {
@@ -9986,11 +10049,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
     // it back here") puts the text back, at the chapter and place the small window had reached.
     const popOut = async () => {
       const id = book.id;
-      const ok = await popOpen(id, nav.ch, book.title, () => {
-        setPopped(null);
-        const b = booksRef.current.find(x => x.id === id);
-        if (b && _booksNav.view === 'chapter' && _booksNav.bookId === id) setNav({ view: 'chapter', bookId: id, ch: (b.last && bookNo(b, b.last.ch)) ? b.last.ch : _booksNav.ch });
-      });
+      const ok = await popOpen(id, nav.ch, book.title);   // (what happens when it closes: popReturn)
       if (ok) setPopped(id); else setError('The small window could not be opened. Your browser may be blocking pop-ups for this page.');
     };
     if (popped === book.id && !_POP) {
@@ -10779,7 +10838,11 @@ function App() {
   });
   const [colorWords, setColorWordsState] = useState(() => localStorage.getItem(COLOR_WORDS_KEY) === 'on');
   const [wideRead, setWideReadState] = useState(() => !_POP && localStorage.getItem(WIDE_READ_KEY) === 'on');
-  const toggleWideRead = () => setWideReadState(v => { const next = !v; try { localStorage.setItem(WIDE_READ_KEY, next ? 'on' : 'off'); } catch {} return next; });
+  const toggleWideRead = () => setWideReadState(v => { const next = !v; try { localStorage.setItem(WIDE_READ_KEY, next ? 'on' : 'off'); } catch {}
+    // (On a computer the left bar comes with it: the app starts again inside the bar's shell, on the same screen.)
+    if (next && !_PANE && !_POP && railWanted()) setTimeout(() => { try { splitPlaceRef.current && splitPlaceRef.current(); } catch (e) {} location.reload(); }, 0);
+    return next; });
+  const splitPlaceRef = useRef(null);
   const [wordStrip, setWordStripState] = useState(stripSettingOn);
   const toggleWordStrip = () => setWordStripState(v => { const next = !v; try { localStorage.setItem(STRIP_KEY, next ? 'on' : 'off'); } catch {} return next; });
   const [hideFurigana, setHideFuriganaState] = useState(() => localStorage.getItem(HIDE_FURI_KEY) === 'on');
@@ -10814,6 +10877,7 @@ function App() {
   const [readView, setReadView] = useState((_carry && typeof _carry.readView === 'string') ? _carry.readView : 'library');   // Texts opens on the library; "New" there leads to the process screen ('read')
   const [readTab, setReadTabState] = useState(() => localStorage.getItem('kanji-read-tab') === 'books' ? 'books' : 'texts'); // Read tab: Texts | Books
   const setReadTab = (t) => { setReadTabState(t); try { localStorage.setItem('kanji-read-tab', t); } catch {} };
+  _popToBooks = () => { setReadTab('books'); setMode('read'); };   // (the small window closed: back to its chapter)
   const [readOpenId, setReadOpenId] = useState((_carry && _carry.readOpenId) || null);
   const [readTopicFilter, setReadTopicFilter] = useState(null);
   const [dictSearch, setDictSearch] = useState('');
@@ -11078,6 +11142,8 @@ function App() {
       else if (k === PROGRESS_KEY) { if (v && typeof v === 'object') setProgress(v); }
       else if (k === DECK_KEY) setActiveIds(Array.isArray(v) ? v : null);
       else if (k === LIBRARY_KEY) { if (Array.isArray(v)) setLibrary(v); }
+      else if (k === READ_SIZE_KEY) setReadSizeState(loadReadSize());   // (the reading text size, changed in the other pane)
+      else if (k === WIDE_READ_KEY && _PANE) setWideReadState(localStorage.getItem(WIDE_READ_KEY) === 'on');   // (so both panes swap their top bar for the left bar together)
       else if (k === HISTORY_KEY) { if (Array.isArray(v)) setHistory(v); }
       else if (k === LIB_OPENED_KEY) { if (v && typeof v === 'object') setLibOpened(prev => mergeOpened(prev, v)); }
       else if (k === THEME_KEY || k === CUSTOM_ACCENT_KEY || k === CUSTOM_BASE_KEY || k === CUSTOM_TONE_KEY || k === CUSTOM_ON_KEY || k === CUSTOM_COLORS_KEY || k === SAVED_THEMES_KEY || k === SAVED_ACTIVE_KEY) {
@@ -11090,7 +11156,7 @@ function App() {
   }, []);
   const [, setPaneTick] = useState(0);
   // The two-pane button: only with a mouse and a window wide enough for two panes.
-  const splitRoom = () => { try { return !_PANE && window.innerWidth >= 900 && window.matchMedia('(pointer: fine)').matches; } catch (e) { return false; } };
+  const splitRoom = () => { try { return (!_PANE || !_DUAL) && _PANE !== 2 && window.innerWidth >= 900 && window.matchMedia('(pointer: fine)').matches; } catch (e) { return false; } };
   const [canSplit, setCanSplit] = useState(splitRoom);
   useEffect(() => {
     if (_PANE) return;
@@ -11104,12 +11170,34 @@ function App() {
   // (The book and chapter are read at that moment: opening a chapter does not redraw this part.)
   const splitPlace = () => { try { sessionStorage.setItem(SPLIT_PLACE, JSON.stringify({ ...placeRef.current,
     books: (_booksNav && (_booksNav.view === 'chapter' || _booksNav.view === 'book')) ? { view: _booksNav.view, bookId: _booksNav.bookId, ch: _booksNav.ch } : null })); } catch (e) {} };
+  splitPlaceRef.current = splitPlace;
   useEffect(() => {
     if (_PANE !== 1) return;
-    window.addEventListener('pagehide', splitPlace);
-    return () => window.removeEventListener('pagehide', splitPlace);
+    // (Not when the side pane's screen is the one being kept: it has written its own.)
+    const f = () => { let keep2 = false; try { keep2 = sessionStorage.getItem(SPLIT_KEEP2) === '1'; } catch (e) {} if (!keep2) splitPlace(); };
+    window.addEventListener('pagehide', f);
+    return () => window.removeEventListener('pagehide', f);
   }, []);
-  const splitOpen = () => { splitPlace(); try { sessionStorage.setItem(SPLIT_FLAG, '1'); } catch (e) {} location.reload(); };
+  // In the shell: the left bar shows this pane's tab, and its icons act on the pane last clicked in.
+  const railOn = !!_PANE && wideRead;
+  const goTabRef = useRef(null);
+  goTabRef.current = (m) => m === 'account' ? setShowAccount(true) : (m === 'texts' || m === 'books') ? (setReadTab(m), setMode('read')) : setMode(m);
+  useEffect(() => { if (_PANE) toShell({ kanjiPane: { n: _PANE, tab: mode === 'read' ? readTab : mode, alert: !!syncMismatch } }); });
+  useEffect(() => {
+    if (!_PANE) return;
+    const focus = () => toShell({ kanjiFocus: _PANE });
+    const onMsg = (ev) => {
+      if (ev.origin !== location.origin || !ev.data) return;
+      if (ev.data.kanjiNav) goTabRef.current(ev.data.kanjiNav);
+      else if (ev.data.kanjiSplit === 'keep' && _PANE === 2) {   // back to one pane, and this is the one that stays
+        try { splitPlaceRef.current(); window.__rawSet('kanji-mode', localStorage.getItem('kanji-mode')); window.__rawSet('kanji-read-tab', localStorage.getItem('kanji-read-tab')); } catch (e) {}
+        toShell({ kanjiSplit: 'kept' });
+      }
+    };
+    window.addEventListener('pointerdown', focus, true); window.addEventListener('message', onMsg);
+    return () => { window.removeEventListener('pointerdown', focus, true); window.removeEventListener('message', onMsg); };
+  }, []);
+  const splitOpen = () => { splitPlace(); try { sessionStorage.setItem(SPLIT_FLAG, '1'); } catch (e) {} if (_PANE) toShell({ kanjiSplit: 'open' }); else location.reload(); };
   const splitClose = () => { try { window.parent.postMessage({ kanjiSplit: 'close' }, location.origin); } catch (e) {} };
 
   // -- Manual + automatic re-sync ---------------------------------------------
@@ -11764,11 +11852,11 @@ function App() {
     ),
     // The tab bar scrolls away as you go down a page and slides back in when you scroll up.
     // (Not in a book chapter, which has its own bars: see "in-chapter" in the styles.)
-    React.createElement('div', { className:'apphead', style:{ background:C.header, color:bestText(C.header), padding:'12px 14px',
+    !railOn && React.createElement('div', { className:'apphead', style:{ background:C.header, color:bestText(C.header), padding:'12px 14px',
       position:'sticky', top:0, zIndex:50, transform: headHidden ? 'translateY(-110%)' : 'none', transition:'transform .18s ease',
       display:'flex', alignItems:'center', justifyContent:'flex-end', gap:8, flexWrap:'wrap' }},
       // Wide screens: open a second pane beside this one (in the main pane: back to one).
-      (canSplit || _PANE === 1) && React.createElement('button', { onClick: _PANE === 1 ? splitClose : splitOpen,
+      (canSplit || (_PANE === 1 && _DUAL)) && React.createElement('button', { onClick: _PANE === 1 ? splitClose : splitOpen,
         title: _PANE === 1 ? 'Back to one pane' : 'Two panes side by side', 'aria-label': _PANE === 1 ? 'Back to one pane' : 'Two panes side by side',
         style:{ marginRight:'auto', padding:'6px 7px', borderRadius:6, border:'none', cursor:'pointer', color:bestText(C.header), display:'flex',
           background: _PANE === 1 ? (bestText(C.header)==='white'?'rgba(255,255,255,0.2)':'rgba(0,0,0,0.12)') : 'transparent' } },
@@ -11888,22 +11976,40 @@ function App() {
 
 // Two panes: the window holds two copies of the app, the main one and a narrower side one,
 // with a bar between them that can be dragged. Closing either goes back to the app alone.
+const RAIL_TUCK_KEY = 'kanji-rail-tucked';
 function SplitShell() {
   const MIN_SIDE = 420, MIN_MAIN = 420;
   const [share, setShare] = useState(() => { let v = 0; try { v = parseFloat(sessionStorage.getItem('kanji-split-share')); } catch (e) {} return (v > 0 && v < 1) ? v : 0.36; });
   const [drag, setDrag] = useState(false);
   const [, tick] = useState(0);
   const boxRef = useRef(null), shareRef = useRef(share);
+  const dual = splitIsOn();                                   // two panes (one: the app with its left bar)
+  const [rail, setRail] = useState(railWanted);               // the left bar is in use ("Wide layout" on)
+  const [tucked, setTucked] = useState(() => { try { return localStorage.getItem(RAIL_TUCK_KEY) === '1'; } catch (e) { return false; } });
+  const [active, setActive] = useState(1);                    // the pane last clicked in: the one the bar acts on
+  const [info, setInfo] = useState({});                       // { 1: { tab, alert }, 2: ... } as the panes report it
+  const frames = useRef({}), activeRef = useRef(1);
+  activeRef.current = active;
+  const reload = (two) => { try { if (two) sessionStorage.setItem(SPLIT_FLAG, '1'); else sessionStorage.removeItem(SPLIT_FLAG); } catch (e) {} location.reload(); };
   useEffect(() => {
+    try { sessionStorage.removeItem(SPLIT_KEEP2); } catch (e) {}
     applyTheme(loadTheme());
     document.documentElement.style.scrollbarGutter = 'auto';
     document.documentElement.style.overflow = 'hidden';
     const onMsg = (ev) => {
-      if (ev.origin !== location.origin || !ev.data || ev.data.kanjiSplit !== 'close') return;
-      try { sessionStorage.removeItem(SPLIT_FLAG); } catch (e) {}
-      location.reload();
+      if (ev.origin !== location.origin || !ev.data) return;
+      const d = ev.data;
+      if (d.kanjiSplit === 'close') reload(false);
+      else if (d.kanjiSplit === 'open') reload(true);
+      else if (d.kanjiSplit === 'kept') { try { sessionStorage.setItem(SPLIT_KEEP2, '1'); } catch (e) {} reload(false); }
+      else if (d.kanjiFocus) setActive(d.kanjiFocus === 2 ? 2 : 1);
+      else if (d.kanjiPane && d.kanjiPane.n) setInfo(o => { const c = o[d.kanjiPane.n]; return (c && c.tab === d.kanjiPane.tab && c.alert === d.kanjiPane.alert) ? o : { ...o, [d.kanjiPane.n]: { tab: d.kanjiPane.tab, alert: d.kanjiPane.alert } }; });
     };
-    const onStore = (ev) => { if (ev.key === THEME_KEY || ev.key === CUSTOM_ACCENT_KEY || ev.key === CUSTOM_BASE_KEY || ev.key === CUSTOM_TONE_KEY || ev.key === CUSTOM_ON_KEY || ev.key === CUSTOM_COLORS_KEY) { applyTheme(loadTheme()); tick(n => n + 1); } };
+    const onStore = (ev) => {
+      if (ev.key === THEME_KEY || ev.key === CUSTOM_ACCENT_KEY || ev.key === CUSTOM_BASE_KEY || ev.key === CUSTOM_TONE_KEY || ev.key === CUSTOM_ON_KEY || ev.key === CUSTOM_COLORS_KEY || ev.key === SAVED_THEMES_KEY || ev.key === SAVED_ACTIVE_KEY) { applyTheme(loadTheme()); tick(n => n + 1); }
+      // "Wide layout" switched: the bar comes or goes (with one pane and no bar, the app runs on its own again).
+      else if (ev.key === WIDE_READ_KEY) { let on = false; try { on = localStorage.getItem(WIDE_READ_KEY) === 'on'; } catch (e) {} if (!on && !splitIsOn()) location.reload(); else setRail(on); }
+    };
     window.addEventListener('message', onMsg); window.addEventListener('storage', onStore);
     return () => { window.removeEventListener('message', onMsg); window.removeEventListener('storage', onStore); };
   }, []);
@@ -11915,14 +12021,54 @@ function SplitShell() {
   };
   const end = () => { setDrag(false); try { sessionStorage.setItem('kanji-split-share', String(shareRef.current)); } catch (e) {} };
   const src = (n) => location.pathname + '?pane=' + n;
-  const frame = (n, style) => React.createElement('iframe', { key: n, src: src(n), title: n === 1 ? 'Main pane' : 'Side pane',
-    style: { border: 'none', height: '100%', display: 'block', minWidth: 0, ...style } });
+  const cur = dual ? active : 1;
+  // A pane, with a thin line along its top while it is the one the bar acts on (two panes only).
+  const frame = (n, style) => React.createElement('div', { key: n, style: { position: 'relative', height: '100%', minWidth: 0, ...style } },
+    React.createElement('iframe', { src: src(n), title: n === 1 ? 'Main pane' : 'Side pane', ref: (el) => { frames.current[n] = el; },
+      style: { border: 'none', width: '100%', height: '100%', display: 'block' } }),
+    (rail && dual && cur === n) && React.createElement('div', { className: 'pane-line', style: { position: 'absolute', left: 0, right: 0, top: 0, height: 2, background: C.accentText, pointerEvents: 'none' } }));
+  const say = (m) => { const f = frames.current[cur]; try { f && f.contentWindow.postMessage(m, location.origin); } catch (e) {} };
+  // The two boxes: one pane -> two; two panes -> the one last clicked in (the crossed box) closes.
+  const splitTap = () => {
+    if (!dual) return reload(true);
+    if (cur === 2) return reload(false);
+    const f = frames.current[2];
+    try { f.contentWindow.postMessage({ kanjiSplit: 'keep' }, location.origin); } catch (e) { reload(false); }
+    setTimeout(() => reload(false), 1200);   // (no answer: plain close)
+  };
+  const tuck = () => setTucked(v => { const next = !v; try { localStorage.setItem(RAIL_TUCK_KEY, next ? '1' : '0'); } catch (e) {} return next; });
+  const hc = bestText(C.header), lit = hc === 'white' ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.12)';
+  const tabNow = (info[cur] || {}).tab, alertNow = !!(info[cur] || {}).alert;
+  const iconBtn = (m, label) => { const on = tabNow === m;
+    return React.createElement('button', { key: m, onClick: () => say({ kanjiNav: m }), title: label, 'aria-label': label, 'aria-current': on ? 'page' : undefined,
+      style: { width: 34, height: 34, flex: 'none', borderRadius: 8, border: 'none', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative',
+        background: on ? lit : 'transparent', color: (m === 'account' && alertNow) ? '#e0a030' : hc, opacity: on ? 1 : 0.75 } },
+      React.createElement(RailIcon, { name: m, size: 20 }),
+      (m === 'account' && alertNow) && React.createElement('span', { style: { position: 'absolute', top: 4, right: 4, width: 7, height: 7, borderRadius: '50%', background: '#e0a030' } })); };
+  const box = (state) => React.createElement('svg', { width: 9, height: 13, viewBox: '0 0 9 13', 'aria-hidden': true, style: { display: 'block', opacity: state === 'dash' ? 0.6 : 1 } },
+    React.createElement('rect', { x: 0.75, y: 0.75, width: 7.5, height: 11.5, rx: 1.5, fill: (state === 'lit' || state === 'cross') ? 'currentColor' : 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeDasharray: state === 'dash' ? '2 2' : undefined }),
+    state === 'cross' && React.createElement('path', { d: 'M1.5 1.5 L7.5 11.5 M7.5 1.5 L1.5 11.5', stroke: C.header, strokeWidth: 1.3, strokeLinecap: 'round' }));
+  const splitLabel = !dual ? 'Two panes side by side' : (cur === 1 ? 'Close the left pane' : 'Close the right pane');
+  const railEl = rail && React.createElement('div', { className: 'rail', style: { flex: 'none', position: 'relative', height: '100%', width: tucked ? 14 : 60 } },
+    !tucked && React.createElement('div', { className: 'rail-bar', style: { position: 'absolute', left: 0, top: 10, bottom: 10, width: 46, boxSizing: 'border-box', background: C.header, color: hc, borderRadius: '0 14px 14px 0',
+        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: '12px 0', overflow: 'hidden' } },
+      [['study', 'Study'], ['words', 'Words'], ['texts', 'Texts'], ['books', 'Books'], ['kanji', 'Dictionary']].map(([m, label]) => iconBtn(m, label)),
+      React.createElement('div', { style: { flex: 1 } }),
+      React.createElement('button', { onClick: splitTap, title: splitLabel, 'aria-label': splitLabel, className: 'rail-split',
+        style: { width: 34, height: 30, flex: 'none', borderRadius: 8, border: 'none', padding: 0, cursor: 'pointer', background: 'transparent', color: hc, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 3 } },
+        !dual ? box('lit') : box(cur === 1 ? 'cross' : 'open'), !dual ? box('dash') : box(cur === 2 ? 'cross' : 'open')),
+      iconBtn('account', 'Settings')),
+    React.createElement('button', { onClick: tuck, title: tucked ? 'Show the bar' : 'Tuck the bar away', 'aria-label': tucked ? 'Show the bar' : 'Tuck the bar away', className: 'rail-tab',
+      style: { position: 'absolute', left: tucked ? 0 : 46, top: '50%', transform: 'translateY(-50%)', width: 14, height: 40, padding: 0, border: 'none', cursor: 'pointer',
+        background: C.header, color: hc, borderRadius: '0 8px 8px 0', display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+      React.createElement(RailIcon, { name: tucked ? 'right' : 'left', size: 12 })));
   return React.createElement('div', { ref: boxRef, style: { position: 'fixed', inset: 0, display: 'flex', background: C.page } },
+    railEl,
     frame(1, { flex: 1 }),
-    React.createElement('div', { onPointerDown: (e) => { e.preventDefault(); setDrag(true); }, title: 'Drag to resize',
+    dual && React.createElement('div', { onPointerDown: (e) => { e.preventDefault(); setDrag(true); }, title: 'Drag to resize',
       style: { width: 7, flex: 'none', cursor: 'col-resize', background: drag ? C.accentText : C.line, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
       React.createElement('div', { style: { width: 3, height: 34, borderRadius: 2, background: drag ? C.paper : C.muted, opacity: 0.7 } })),
-    frame(2, { flex: 'none', width: `max(${MIN_SIDE}px, ${(share * 100).toFixed(2)}%)` }),
+    dual && frame(2, { flex: 'none', width: `max(${MIN_SIDE}px, ${(share * 100).toFixed(2)}%)` }),
     // While dragging, a sheet over both panes so the pointer is not lost to them.
     drag && React.createElement('div', { onPointerMove: move, onPointerUp: end, onPointerCancel: end, onPointerLeave: end,
       style: { position: 'fixed', inset: 0, zIndex: 10, cursor: 'col-resize' } }));
