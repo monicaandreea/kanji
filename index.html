@@ -81,6 +81,7 @@
      the word strip stays whatever the chapter's (hidden) bars are doing. */
   body.pop-mode .apphead, body.pop-mode .backtotop, body.pop-mode .chapbar, body.pop-mode .chap-toprow { display: none !important; }
   body.pop-mode.chapbars-on .wstrip { opacity: 1 !important; pointer-events: auto !important; }
+  body.pop-mode .wstrip-in [style*="font-size: 30px"], body.pop-mode .wstrip-in [style*="font-size: 28px"], body.pop-mode .wstrip-in [style*="font-size: 26px"], body.pop-mode .wstrip-in [style*="font-size: 24px"] { font-size: 20px !important; }
   /* In a book chapter the app's tab bar stays at the top of the page as before (the chapter has its own bars). */
   body.in-chapter .apphead { position: static !important; transform: none !important; }
   /* A row of three: the two ends take equal room, so the middle one is exactly centred. */
@@ -907,6 +908,7 @@ function paletteFor(name) {
   if (!r.wordInList) r.wordInList = r.muted;   // (in your list, never studied)
   if (!r.panel) r.panel = r.paper;             // (word pop-up, word strip, note and ? panels)
   if (!r.quiet) r.quiet = r.line;              // (quiet buttons: Cancel, a main button that has nothing to do)
+  if (!r.pageLink) r.pageLink = r.muted;       // (small links and icons that sit straight on the app background: Edit, Pop out, Back, + and ?)
   if (!r.wordMastered) r.wordMastered = r.correct;
   if (!r.wordMasteredZh) r.wordMasteredZh = q.wordMastered || r.correctZh;
   return r;
@@ -922,7 +924,8 @@ const SAVED_ACTIVE_KEY = "kanji-saved-theme-active";
 const CUSTOM_GROUPS = [
   ['Backgrounds', [['page', 'App background'], ['header', 'Top bar'], ['card', 'Cards', 'texts, word rows, tiles, small buttons'],
     ['panel', 'Pop-ups and panels', 'word pop-up, strip, notes'], ['paper', 'Sheets', 'word sheet, Settings, dialogs']]],
-  ['Buttons', [['accent', 'Main buttons', '日本語, Add word, Add to my words'], ['quiet', 'Quiet buttons', 'Cancel, Already in your words, Process when empty']]],
+  ['Buttons', [['accent', 'Main buttons', '日本語, Add word, Add to my words'], ['quiet', 'Quiet buttons', 'Cancel, Already in your words, Process when empty'],
+    ['pageLink', 'Links on the page', 'Edit, Pop out, Back, + and ? beside a paragraph']]],
   ['Writing', [['ink', 'Normal text'], ['muted', 'Small text', 'translations, readings'], ['accentText', 'Highlights', 'pinyin, labels, outlines']]],
   // (In my list / Mastered: the word's colour in reading text, and its row on the Words tab.)
   ['Words', [['wordDeck', 'In my list', 'in texts, and its row on Words'], ['wordMastered', 'Mastered', 'in texts, and its row on Words'], ['wordPick', 'Picked word', 'behind the word while its pop-up is open']]],
@@ -971,6 +974,11 @@ function customShown(t, key) {
     const mx = (x, y) => ('0' + Math.round(x * 0.22 + y * 0.78).toString(16)).slice(-2);
     return '#' + mx(a.r, b.r) + mx(a.g, b.g) + mx(a.b, b.b);
   }
+  if (key === 'pageLink' && !isHex6(t[key])) {   // (on the page itself: the colour small text has there, not the one it has on a card)
+    const m = typeof t[key] === 'string' && /var\((--t-[a-z]+)\)/.exec(t[key]);
+    const first = m && t.surfaceCss && new RegExp(m[1] + ':(#[0-9a-fA-F]{6})').exec(t.surfaceCss);
+    if (first) return first[1];
+  }
   return themeHex(t, t[key]);
 }
 function applyCustomColors(r, ov0) {
@@ -980,7 +988,7 @@ function applyCustomColors(r, ov0) {
   if (isHex6(ov.wordMastered)) ov.softGreen = ov.wordMastered;
   const t = { ...r }, has = (k) => isHex6(ov[k]);
   let css = '';
-  ['page', 'header', 'card', 'panel', 'paper', 'muted', 'softGold', 'wrong', 'quiet'].forEach(k => { if (has(k)) t[k] = ov[k]; });
+  ['page', 'header', 'card', 'panel', 'paper', 'muted', 'softGold', 'wrong', 'quiet', 'pageLink'].forEach(k => { if (has(k)) t[k] = ov[k]; });
   // (Where words in your list sit on a plain card, they follow the card you picked.)
   if (has('card') && !has('softGold') && r.softGold === r.card) t.softGold = ov.card;
   if (has('accent')) { if (!r.duo && r.accent2 === r.accent) t.accent2 = ov.accent; t.accent = ov.accent; }
@@ -1078,7 +1086,7 @@ function applyTheme(name) {
   Object.keys(src).forEach(k => { C[k] = src[k]; });
   localStorage.setItem(THEME_KEY, name);
   applySurfaceCss();
-  document.body.style.background = C.page;
+  document.body.style.background = _POP ? C.card : C.page;   // (the small window sits on the box colour)
   // Furigana and pinyin follow the theme (the same colour as translation text).
   try { document.documentElement.style.setProperty('--reading-color', C.muted); } catch (e) {}
   try { document.documentElement.style.setProperty('--sb-thumb', C.accentText); document.documentElement.style.setProperty('--sb-track', C.page); } catch (e) {}
@@ -3139,6 +3147,10 @@ function WordStrip({ buttons, onClose, children, extra }) {
   const [adjust, setAdjust] = React.useState(false);
   const [drag, setDrag] = React.useState(null);     // { who, dy } while one of the two is being moved
   const placeRef = React.useRef(place); placeRef.current = place;
+  // The corner buttons take room on the first lines only: the text under them runs the full width.
+  const cornerRef = React.useRef(null);
+  const [corner, setCorner] = React.useState({ w: 46, h: 28 });
+  React.useLayoutEffect(() => { const el = cornerRef.current; if (!el) return; const w = el.offsetWidth, h = el.offsetHeight; if (w && (w !== corner.w || h !== corner.h)) setCorner({ w, h }); });
   // (The small window: no bar of buttons, and the word's area always along the bottom.)
   const roomB = _POP ? place.h : (place.bar === 'bottom' ? STRIP_BAR_H : 0) + (place.area === 'bottom' ? place.h : 0);
   React.useLayoutEffect(() => {
@@ -3205,7 +3217,7 @@ function WordStrip({ buttons, onClose, children, extra }) {
       adjust && React.createElement('div', { className: 'wstrip-size', onPointerDown: sizeStart, title: 'Drag to change the height',
         style: { position: 'absolute', left: 0, right: 0, height: 22, ...edge, display: 'flex', alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'ns-resize', zIndex: 1 } },
         React.createElement('div', { style: { width: 52, height: 6, borderRadius: 3, background: C.accentText } })),
-      !adjust && React.createElement('div', { style: { position: 'absolute', top: 4, right: 6, display: 'flex', alignItems: 'center' } },
+      !adjust && React.createElement('div', { ref: cornerRef, className: 'wstrip-corner', style: { position: 'absolute', top: 4, right: 6, display: 'flex', alignItems: 'center', background: C.panel, borderRadius: 8, zIndex: 1 } },
         extra,
         // The small window: add to my words, which becomes the tick that marks the word mastered once it is in.
         _POP ? (() => { const add = buttons.find(b => b.key === 'add'), ms = buttons.find(b => b.key === 'master');
@@ -3221,7 +3233,8 @@ function WordStrip({ buttons, onClose, children, extra }) {
             style: { background: 'none', border: 'none', padding: 6, cursor: b.disabled ? 'default' : 'pointer', color: b.on ? C.accentText : C.muted, opacity: b.disabled ? 0.35 : 1, fontSize: 15, fontWeight: 600, lineHeight: 1, display: 'flex', alignItems: 'center' } }, b.label); })(),
         React.createElement('button', { onClick: onClose, title: 'Close', 'aria-label': 'Close',
           style: { background: 'none', border: 'none', fontSize: 15, lineHeight: 1, padding: 6, cursor: 'pointer', color: C.muted } }, '✕')),
-      React.createElement('div', { className: 'wstrip-in', style: { flex: 1, minHeight: 0, overflowY: adjust ? 'hidden' : 'auto', overscrollBehavior: 'contain', padding: `10px ${extra ? 88 : 62}px 10px 16px`, pointerEvents: adjust ? 'none' : undefined } }, children)));
+      React.createElement('div', { className: 'wstrip-in', style: { flex: 1, minHeight: 0, overflowY: adjust ? 'hidden' : 'auto', overscrollBehavior: 'contain', padding: '10px 16px', pointerEvents: adjust ? 'none' : undefined } },
+        React.createElement('div', { 'aria-hidden': true, style: { float: 'right', width: Math.max(0, corner.w - 6), height: Math.max(0, corner.h - 6) } }), children)));
 }
 // A card opened from inside the strip (a character): the usual pop-up, over the page.
 const stripModal = (onClose, backLabel, body) => React.createElement('div', { onClick: onClose,
@@ -7977,7 +7990,7 @@ function PopLights() {
   const toggle = () => setOn(v => { const next = !v; try { localStorage.setItem(POP_LIGHT_KEY, next ? 'on' : 'off'); } catch (e) {} return next; });
   return React.createElement(React.Fragment, null,
     React.createElement('button', { onClick: toggle, title: on ? 'Lights out when you are away: on' : 'Lights out when you are away: off', 'aria-label': 'Lights out when you are away', 'aria-pressed': on, className: 'pop-light',
-      style: { position: 'fixed', top: 6, right: 6, zIndex: 56, width: 30, height: 30, padding: 0, border: 'none', borderRadius: '50%', background: C.page, cursor: 'pointer',
+      style: { position: 'fixed', top: 6, right: 6, zIndex: 56, width: 30, height: 30, padding: 0, border: 'none', borderRadius: '50%', background: C.card, cursor: 'pointer',
         display: 'flex', alignItems: 'center', justifyContent: 'center', color: on ? C.accentText : C.muted, opacity: on ? 1 : 0.6 } },
       React.createElement('svg', { width: 20, height: 20, viewBox: '0 0 24 24', 'aria-hidden': true, style: { display: 'block' } },
         React.createElement('circle', { cx: 12, cy: 12, r: 4, fill: on ? 'currentColor' : 'none', stroke: 'currentColor', strokeWidth: 1.8 }),
@@ -8228,7 +8241,7 @@ async function popOpen(bookId, ch, title, onClosed) {
       const d = win.document;
       d.title = title || 'Reader';
       d.documentElement.style.height = '100%';
-      d.body.style.cssText = 'margin:0;height:100%;background:' + (C.page || '#000');
+      d.body.style.cssText = 'margin:0;height:100%;background:' + (C.card || '#000');
       const f = d.createElement('iframe');
       f.src = url; f.title = title || 'Reader'; f.style.cssText = 'border:0;width:100%;height:100%;display:block';
       d.body.appendChild(f);
@@ -8965,19 +8978,20 @@ function BookChapter({ onPopOut, book, ch, onBack, onGo, onPos, onPatch, onOrgan
       // coloured when one is already saved, grey when tapping will ask for it.
       // With both, they sit one above the other with room between them.
       side: (() => {
+        const faint = out ? C.pageLink : C.muted;   // (outside the card they sit on the app background)
         const btns = [
           (own != null && !always) && React.createElement('button', { key: 'own', onClick: () => toggleOwn(i), title: ownOpen[i] ? 'Hide translation' : 'Show translation',
             style: { ...sideBtn, color: ownOpen[i] ? C.accentText : C.ink } }, arrow(ownOpen[i])),
           (offerMtl && !mtlAlways) && React.createElement('button', { key: 'mtl', onClick: () => toggleTl(i, blk), title: tlOpen[i] ? 'Hide machine translation' : (saved ? 'Show machine translation' : 'Machine-translate this paragraph'),
-            style: { ...sideBtn, color: tlOpen[i] ? C.accentText : (saved ? C.goldText : C.muted), opacity: (tlOpen[i] || saved) ? 1 : 0.6 } },
+            style: { ...sideBtn, color: tlOpen[i] ? C.accentText : (saved ? C.goldText : faint), opacity: (tlOpen[i] || saved) ? 1 : 0.6 } },
             arrow(tlOpen[i], '»')),
           // Notes (when "Show annotations" is on): coloured when this paragraph has one.
           (book.showNotes && !notesOnly) && React.createElement('button', { key: 'note', onClick: () => setNoteEdit({ i, text: noteText }), title: noteText ? 'Open note' : 'Add a note',
-            style: { ...sideBtn, color: noteText ? C.goldText : C.muted, opacity: noteText ? 1 : 0.6 } }, noteText ? React.createElement(NoteIcon, { size: 15, written: true }) : React.createElement(PlusIcon, { size: 15 })),
+            style: { ...sideBtn, color: noteText ? C.goldText : faint, opacity: noteText ? 1 : 0.6 } }, noteText ? React.createElement(NoteIcon, { size: 15, written: true }) : React.createElement(PlusIcon, { size: 15 })),
           // The grammar helper (when "Show helper" is on): coloured while its explanation is kept.
           (book.showHelper && !notesOnly) && (() => { const kept = !!helpGet(book.id, ch, i);
             return React.createElement('button', { key: 'help', onClick: () => openHelp(i), title: kept ? 'Open the grammar explanation' : 'Explain the grammar',
-              style: { ...sideBtn, color: kept ? C.goldText : C.muted, opacity: kept ? 1 : 0.6 } }, React.createElement(HelpIcon, { size: 15 })); })()
+              style: { ...sideBtn, color: kept ? C.goldText : faint, opacity: kept ? 1 : 0.6 } }, React.createElement(HelpIcon, { size: 15 })); })()
         ].filter(Boolean);
         if (!btns.length) return null;
         return React.createElement('div', out
@@ -9289,19 +9303,19 @@ function BookChapter({ onPopOut, book, ch, onBack, onGo, onPos, onPatch, onOrgan
           }))
       : React.createElement('div', { className: 'chap-toprow', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement('button', { onClick: onBack,
-            style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, backLabel || '← Back'),
+            style: { background: 'none', border: 'none', color: C.pageLink, fontSize: 13, cursor: 'pointer', padding: 0 } }, backLabel || '← Back'),
           paras && React.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 14 } },
             // "Pop out": this chapter in a small window that stays on top of your other windows.
             (onPopOut && popCan()) && React.createElement('button', { onClick: onPopOut, title: 'Read this chapter in a small window that stays on top',
-              style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: C.muted } }, 'Pop out'),
+              style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0, color: C.pageLink } }, 'Pop out'),
             React.createElement('button', { onClick: toggleEditing,
               style: { background: 'none', border: 'none', fontSize: 13, cursor: 'pointer', padding: 0,
-                color: (trInfo && trInfo.differ) ? C.wrong : C.muted } }, 'Edit'))),
+                color: (trInfo && trInfo.differ) ? C.wrong : C.pageLink } }, 'Edit'))),
     editing
       ? React.createElement('input', { value: eTitle, onChange: e => setETitle(e.target.value), autoComplete: 'off', spellCheck: false,
           style: { width: '100%', fontSize: 15, fontWeight: 600, color: C.ink, background: C.card, border: `1px solid ${C.line}`,
             borderRadius: 6, padding: '6px 8px', outline: 'none', boxSizing: 'border-box' } })
-      : React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink, textAlign: 'center' } }, book.chapters[ch]),
+      : React.createElement('div', { style: { fontSize: 16, fontWeight: 700, color: C.ink, textAlign: 'center', ...(_POP ? { textAlign: 'left', padding: '0 34px 8px 0', borderBottom: `1px solid ${C.line}` } : {}) } }, book.chapters[ch]),
     (editing && trInfo) && trInfo.el,
     paras === undefined
       ? React.createElement('div', { style: { textAlign: 'center', color: C.muted, padding: '30px 20px', fontSize: 13 } }, 'Loading…')
@@ -9953,7 +9967,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
 
   const book = nav.bookId ? books.find(b => b.id === nav.bookId) : null;
   const backBtn = (onClick) => React.createElement('button', { onClick,
-    style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0, alignSelf: 'flex-start' } }, '← Back');
+    style: { background: 'none', border: 'none', color: C.pageLink, fontSize: 13, cursor: 'pointer', padding: 0, alignSelf: 'flex-start' } }, '← Back');
   const note = (busy || error) && React.createElement('div', { style: { fontSize: 12, textAlign: 'center', color: error ? C.wrong : C.muted } }, busy || error);
 
   if (nav.view === 'chapter' && book) {
@@ -9983,7 +9997,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
       const at = (book.last && bookNo(book, book.last.ch)) ? book.last.ch : nav.ch;
       return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
         React.createElement('div', { style: { display: 'flex' } },
-          React.createElement('button', { onClick: chapterBack, style: { background: 'none', border: 'none', color: C.muted, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back')),
+          React.createElement('button', { onClick: chapterBack, style: { background: 'none', border: 'none', color: C.pageLink, fontSize: 13, cursor: 'pointer', padding: 0 } }, '← Back')),
         React.createElement('div', { style: { fontSize: 15, fontWeight: 700, color: C.ink, textAlign: 'center' } }, book.chapters[at]),
         React.createElement('div', { style: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: '40px 18px', textAlign: 'center' } },
           React.createElement('svg', { width: 28, height: 28, viewBox: '0 0 24 24', fill: 'none', stroke: C.muted, strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, style: { display: 'block', margin: '0 auto' } },
@@ -11728,7 +11742,7 @@ function App() {
   const masteredCount = items.filter(it => wordMastered(progress[it.id], masteryTarget)).length;
   const allMastered = masteredCount === items.length && items.length > 0;
 
-  return React.createElement('div', { style:{ minHeight:'100vh', background:C.page } },
+  return React.createElement('div', { style:{ minHeight:'100vh', background:_POP ? C.card : C.page } },
     React.createElement(ConfirmHost),
     welcomeId && React.createElement('div', {
       style:{ position:'fixed', inset:0, background:'rgba(0,0,0,0.45)', zIndex:400,
