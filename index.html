@@ -342,7 +342,7 @@ if (_POP) {
   } catch (e) {}
 }
 const POP_LIGHT_KEY = 'kanji-pop-light', POP_DIM_KEY = 'kanji-pop-dim-secs';
-const popDimSecs = () => { let n = 30; try { const v = parseInt(localStorage.getItem(POP_DIM_KEY), 10); if (v > 0) n = v; } catch (e) {} return Math.max(5, Math.min(600, n)); };
+const popDimSecs = () => { let n = 15; try { const v = parseInt(localStorage.getItem(POP_DIM_KEY), 10); if (v > 0) n = v; } catch (e) {} return Math.max(5, Math.min(600, n)); };
 // Splitting, and going back to one pane, reloads the app: the screen the main pane was on
 // (a chapter, a saved text...) is handed over so it comes back there, not at the tab's start.
 const SPLIT_PLACE = 'kanji-split-place';
@@ -3215,6 +3215,10 @@ function WordStrip({ buttons, onClose, children, extra }) {
               React.createElement(StripIcon, { name: b.icon, size: 16 })); })()
         : React.createElement('button', { onClick: () => setAdjust(true), title: 'Move or resize', 'aria-label': 'Move or resize',
           style: { background: 'none', border: 'none', padding: 6, cursor: 'pointer', color: C.muted, display: 'flex', alignItems: 'center' } }, React.createElement(StripIcon, { name: 'adjust', size: 16 })),
+        // The small window: the other language's button (as on the phone's bar), between the two.
+        _POP && (() => { const b = buttons.find(x => x.key === 'lang'); if (!b) return null;
+          return React.createElement('button', { onClick: b.disabled ? undefined : b.onClick, disabled: !!b.disabled, title: b.title, 'aria-label': b.title, 'aria-pressed': !!b.on,
+            style: { background: 'none', border: 'none', padding: 6, cursor: b.disabled ? 'default' : 'pointer', color: b.on ? C.accentText : C.muted, opacity: b.disabled ? 0.35 : 1, fontSize: 15, fontWeight: 600, lineHeight: 1, display: 'flex', alignItems: 'center' } }, b.label); })(),
         React.createElement('button', { onClick: onClose, title: 'Close', 'aria-label': 'Close',
           style: { background: 'none', border: 'none', fontSize: 15, lineHeight: 1, padding: 6, cursor: 'pointer', color: C.muted } }, '✕')),
       React.createElement('div', { className: 'wstrip-in', style: { flex: 1, minHeight: 0, overflowY: adjust ? 'hidden' : 'auto', overscrollBehavior: 'contain', padding: `10px ${extra ? 88 : 62}px 10px 16px`, pointerEvents: adjust ? 'none' : undefined } }, children)));
@@ -5275,7 +5279,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
         React.createElement('span', { style: { fontWeight: 600, color: C.ink } }, 'Small window'),
         React.createElement('span', { style: { fontWeight: 400, fontSize: 12, color: C.muted } }, ' : seconds away before lights out')),
       React.createElement('input', { type: 'number', min: 5, max: 600, defaultValue: popDimSecs(), 'aria-label': 'Seconds away before lights out',
-        onBlur: (e) => { const n = Math.max(5, Math.min(600, parseInt(e.target.value, 10) || 30)); e.target.value = n; try { localStorage.setItem(POP_DIM_KEY, String(n)); } catch (err) {} },
+        onBlur: (e) => { const n = Math.max(5, Math.min(600, parseInt(e.target.value, 10) || 15)); e.target.value = n; try { localStorage.setItem(POP_DIM_KEY, String(n)); } catch (err) {} },
         style: { width: 72, padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 14, outline: 'none', background: C.card, color: C.ink, boxSizing: 'border-box', textAlign: 'center' } })),
     React.createElement('div', { style: { fontSize: 14, color: C.ink, fontWeight: 600, marginBottom: 6 } }, 'Reading text size'),
     React.createElement('div', { style: { color: C.muted, fontSize: 13, marginBottom: 10, lineHeight: 1.6 } },
@@ -6877,8 +6881,8 @@ function ProcessedText({ paras, onTapWord, onOpenDict, inUserDict, baseSize, sho
     ),
     React.createElement('div', {
       className: readingCls || undefined, ref: cardRef, onClickCapture: markWord,
-      style: { background: C.card, border: `1px solid ${C.line}`,
-        borderRadius: 10, padding: '18px 16px', display: 'flex', flexDirection: 'column', ...((blockExtra && sideOut && sideGap) ? { marginRight: sideGap } : {}),
+      style: { ...(_POP ? { padding: 0 } : { background: C.card, border: `1px solid ${C.line}`,
+        borderRadius: 10, padding: '18px 16px' }), display: 'flex', flexDirection: 'column', ...((blockExtra && sideOut && sideGap) ? { marginRight: sideGap } : {}),
         ...(inPopup ? { background: 'transparent', border: 'none', padding: '6px 0 0' } : {}) } },
       blocks.map((blk, i) =>
         React.createElement('div', { key: i, 'data-blk': i, style: {
@@ -7950,7 +7954,7 @@ async function bookTlImport(book, sList, lines) {
   return { tr, trGroups: groups, unsynced: book.unsynced || !ok };
 }
 // The small window's light: a small sun in the page's top right corner. On: after the mouse
-// has been out of the window for a while (Settings: 30 seconds unless changed), and nothing
+// has been out of the window for a while (Settings: 15 seconds unless changed), and nothing
 // else was done in it, the window goes dark: a plain dark screen, nothing on it. Coming back
 // into the window (or any key or click in it) puts the text back. Off: it never goes dark.
 function PopLights() {
@@ -11799,7 +11803,7 @@ function App() {
       onMarkMastered:()=>{ markMastered(editWordTarget.id); setEditWordTarget(null); advanceDeck(); },
       onTapWord:setWordPopup, library,
       onOpenText:(textId)=>{ setEditWordTarget(null); setReadOpenId(textId); setReadView('item'); setReadTab('texts'); setMode('read'); } }),
-    React.createElement('div', { className:'app-main', style:{ maxWidth:(wTier || dictWide) ? 'none' : (wideRead && mode==='read') ? 900 : 420, margin:'0 auto', padding:20, minHeight:'calc(100vh - 60px)', transition:'max-width .15s' } },
+    React.createElement('div', { className:'app-main', style:{ maxWidth:(_POP || wTier || dictWide) ? 'none' : (wideRead && mode==='read') ? 900 : 420, margin:'0 auto', padding:_POP ? '10px 14px' : 20, minHeight:'calc(100vh - 60px)', transition:'max-width .15s' } },
       mode==='study' && (deckEmpty
         ? React.createElement('div', { style:{ textAlign:'center', color:C.muted, padding:'40px 20px' } }, 'No active words. Add some in the Words tab.')
         : React.createElement(StudyMode, { items: reviewItem ? [reviewItem] : deck, progress, idx: reviewItem ? 0 : Math.min(deckIdx, deck.length-1), onAdvance:advanceDeck, onAnswer:handleAnswer, onCurrentWord:(id)=>{currentWordRef.current=id;}, onTapKanji:setKanjiPopup, onTapWord:setWordPopup, onEditWord:setEditWordTarget, furigana, onToggleFurigana:toggleFurigana, showStrokes, onToggleStrokes:toggleStrokes, showSentence, onToggleSentence:toggleSentence, studyTypes, pickRef:studyPickRef, isReview: !!reviewItem, onAddToStudying:()=>addToStudying(reviewItem.id), onContinueReview:continueReview })),
