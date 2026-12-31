@@ -2960,8 +2960,8 @@ function useWidePanelRoom(ref, on, noRoom) {
 // The text moves aside for them, and gets narrower when moving is not enough. Nothing is
 // remembered: a chapter always starts with its panels along the bottom.
 const DOCK_W = 340, DOCK_RESERVE = DOCK_W + 16 + 20, DOCK_MIN_TEXT = 610;   // (reserve = the panel, its edge margin, a gap)
-let _dock = { word: null, help: null };   // for each panel: 'left' | 'right' | null (not docked)
-const _dockH = { word: 0, help: 0 };      // how tall each docked panel is now (0 = not there)
+let _dock = { word: null, help: null, char: null };   // for each panel: 'left' | 'right' | null (not docked). char: the character panel (below)
+const _dockH = { word: 0, help: 0, char: 0 };         // how tall each docked panel is now (0 = not there)
 let _chapWide = null;             // the open chapter's "where is the text": () => ({ left, width }) | null
 let _chapCardEl = null;           // the open chapter's text card (the element)
 let _chapCloseZh = null;          // closes the open chapter's word panel (Chinese or Japanese)
@@ -2971,7 +2971,7 @@ let _helpCloseBottom = null;      // closes the helper's panel when it is the on
 function dockPlan(d) {
   const card = _chapCardEl && _chapCardEl(), main = card && card.closest('.app-main');
   if (!main || !_chapWide) return null;                                    // only in the wide book view
-  const L = d.word === 'left' || d.help === 'left', R = d.word === 'right' || d.help === 'right';
+  const L = d.word === 'left' || d.help === 'left' || d.char === 'left', R = d.word === 'right' || d.help === 'right' || d.char === 'right';
   const vw = document.documentElement.clientWidth;
   const full = Math.min(parseFloat(getComputedStyle(main).maxWidth) || 900, vw), left0 = (vw - full) / 2;   // as it sits with no panel
   const limL = L ? DOCK_RESERVE : 0, limR = R ? vw - DOCK_RESERVE - 14 : vw;   // (14: the paragraph buttons reach past the content)
@@ -2982,7 +2982,8 @@ function dockPlan(d) {
 }
 function dockApply() {
   let plan = dockPlan(_dock);
-  // No room any more (the window got narrower): back to the bottom, the helper's first.
+  // No room any more (the window got narrower): the character panel closes, the others go back to the bottom, the helper's first.
+  if (!plan && _dock.char) { _dock = { ..._dock, char: null }; _charDock = null; plan = dockPlan(_dock); }
   if (!plan && _dock.help) { _dock = { ..._dock, help: null }; plan = dockPlan(_dock); }
   if (!plan && _dock.word) { _dock = { ..._dock, word: null }; plan = dockPlan(_dock); }
   const on = !!(plan && plan.moved);
@@ -2995,7 +2996,9 @@ function dockApply() {
   document.body.classList.toggle('docked', on);
   if (at) { const dy = at.getBoundingClientRect().top - top0; if (Math.abs(dy) > 1) window.scrollBy(0, dy); }
 }
-const dockCan = (who, side) => !!dockPlan({ ..._dock, [who]: side });
+// (At most two panels live on one side.)
+const dockSideFree = (who, side) => Object.keys(_dock).filter(k => k !== who && _dock[k] === side).length < 2;
+const dockCan = (who, side) => dockSideFree(who, side) && !!dockPlan({ ..._dock, [who]: side });
 function dockTell() {
   // What is drawn where the text is (the bars, the bottom panel) measures again.
   window.dispatchEvent(new Event('kanji-dock'));
@@ -3013,12 +3016,13 @@ const _dockKeep = { word: false, help: false };
 const DOCK_AUTO_SHARE = 0.8;
 function dockAutoSide(who) {
   if (_dock[who] || _dockKeep[who]) return null;
-  const bare = dockPlan({ word: null, help: null });
+  const bare = dockPlan({ word: null, help: null, char: null });
   if (!bare) return null;
   const vw = document.documentElement.clientWidth, full = vw - bare.ml - bare.mr;
   const other = who === 'word' ? _dock.help : _dock.word;
   const sides = other ? [other, other === 'right' ? 'left' : 'right'] : ['right', 'left'];
   for (const side of sides) {
+    if (!dockSideFree(who, side)) continue;
     const plan = dockPlan({ ..._dock, [who]: side });
     if (plan && vw - plan.ml - plan.mr >= Math.max(DOCK_MIN_TEXT, full * DOCK_AUTO_SHARE) - 0.5) return side;
   }
@@ -3028,10 +3032,11 @@ function dockAuto(who) { const side = dockAutoSide(who || 'word'); if (side) doc
 function useDockAuto(on, who) { React.useLayoutEffect(() => { if (on) dockAuto(who || 'word'); }, [on]); }
 function dockReset() {
   _dockKeep.word = false; _dockKeep.help = false;
-  if (!_dock.word && !_dock.help) return;
-  _dock = { word: null, help: null }; dockApply(); dockTell();
+  _charDock = null;
+  if (!_dock.word && !_dock.help && !_dock.char) return;
+  _dock = { word: null, help: null, char: null }; dockApply(); dockTell();
 }
-window.addEventListener('resize', () => { if (_dock.word || _dock.help) { const was = _dock; dockApply(); if (_dock !== was) window.dispatchEvent(new Event('kanji-dock')); } });
+window.addEventListener('resize', () => { if (_dock.word || _dock.help || _dock.char) { const was = _dock; dockApply(); if (_dock !== was) window.dispatchEvent(new Event('kanji-dock')); } });
 function useDockTick() {
   const [, tick] = React.useState(0);
   React.useEffect(() => {
@@ -3058,11 +3063,12 @@ function useDockHeight(ref, who, on) {
 // Both on one side: the word panel on top, the helper's under it. A short one takes what
 // it needs and the other the rest; when both are long, each gets half and scrolls inside.
 function dockStack(who) {
-  const other = who === 'word' ? 'help' : 'word';
+  // (Top to bottom on a shared side: the word panel, the character panel, the helper's. Two at most.)
+  const order = ['word', 'char', 'help'];
   const H = window.innerHeight - 128, gap = 12, half = Math.floor((H - gap) / 2);
-  const shared = !!_dock[who] && _dock[other] === _dock[who] && _dockH[other] > 0;
-  if (!shared) return { top: 64, maxH: H };
-  return { top: who === 'word' ? 64 : 64 + _dockH.word + gap, maxH: Math.max(half, H - gap - _dockH[other]) };
+  const other = _dock[who] ? order.find(k => k !== who && _dock[k] === _dock[who] && _dockH[k] > 0) : null;
+  if (!other) return { top: 64, maxH: H };
+  return { top: order.indexOf(other) < order.indexOf(who) ? 64 + _dockH[other] + gap : 64, maxH: Math.max(half, H - gap - _dockH[other]) };
 }
 // Right beside the text (not out at the window's edge when the window is very wide).
 const dockOuter = (who) => {
@@ -3083,7 +3089,7 @@ function DockHandle({ who }) {
     const vw = window.innerWidth, vh = window.innerHeight;
     if (x < vw * 0.22) return dockCan(who, 'left') ? 'left' : null;
     if (x > vw * 0.78) return dockCan(who, 'right') ? 'right' : null;
-    return (mine && y > vh * 0.62) ? 'bottom' : null;
+    return (mine && who !== 'char' && y > vh * 0.62) ? 'bottom' : null;
   };
   const down = (e) => { if (e.pointerType === 'touch') return; e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} setDrag({ x: e.clientX, y: e.clientY }); };
   const move = (e) => { if (drag) setDrag({ x: e.clientX, y: e.clientY }); };
@@ -3091,7 +3097,7 @@ function DockHandle({ who }) {
     if (!drag) return;
     const z = zoneAt(e.clientX, e.clientY);
     setDrag(null);
-    if (z === 'left' || z === 'right') dockSet(who, z);
+    if (z === 'left' || z === 'right') { dockSet(who, z); if (who === 'char') { try { localStorage.setItem(CHAR_SIDE_KEY, z); } catch (err) {} } }
     else if (z === 'bottom') {
       // Back along the bottom: one panel there at a time, so it takes the place of the other.
       if (who === 'help') { if (!_dock.word && _chapCloseZh) _chapCloseZh(); } else if (_helpCloseBottom) _helpCloseBottom();
@@ -3120,8 +3126,46 @@ function DockHandle({ who }) {
     drag && [
       dockCan(who, 'left') && zone('left', 'Left of the text', { top: 64, bottom: 64, ...sideZone('left') }),
       dockCan(who, 'right') && zone('right', 'Right of the text', { top: 64, bottom: 64, ...sideZone('right') }),
-      mine && zone('bottom', 'Back to the bottom', { left: '30%', right: '30%', bottom: 12, height: 70 })
+      (mine && who !== 'char') && zone('bottom', 'Back to the bottom', { left: '30%', right: '30%', bottom: 12, height: 70 })
     ]);
+}
+// -- The character panel (beside the text, where the word panel is docked there) -----------
+// A character opened from a docked word panel (the arrow by a Japanese character, or a kanji
+// of the word) gets a panel of its own instead of taking the word panel's place: it has its
+// own grip, and stays as it is while other words are tapped, until another character is
+// opened or it is closed. It goes to the side it was last put on, else the word panel's side,
+// else the other one; a side takes two panels at most. With no room on either side the
+// character opens inside the word panel, as it does everywhere else.
+const CHAR_SIDE_KEY = 'kanji-dock-char-side';
+let _charDock = null;             // { char } | null
+function charDockShow(ch) {
+  if (!ch || !_dock.word) return false;
+  if (!_dock.char) {
+    let saved = null; try { saved = localStorage.getItem(CHAR_SIDE_KEY); } catch (e) {}
+    const opp = _dock.word === 'right' ? 'left' : 'right';
+    const side = [saved, _dock.word, opp].filter((v, i, a) => (v === 'left' || v === 'right') && a.indexOf(v) === i).find(sd => dockCan('char', sd));
+    if (!side) return false;
+    _charDock = { char: ch };
+    dockSet('char', side);
+  } else { _charDock = { char: ch }; window.dispatchEvent(new Event('kanji-dock')); }
+  return true;
+}
+function charDockClose() { _charDock = null; dockSet('char', null); window.dispatchEvent(new Event('kanji-dock')); }
+function CharDockHost() {
+  useDockTick();
+  const ref = React.useRef(null);
+  const on = !!(_charDock && _dock.char);
+  useDockHeight(ref, 'char', on);
+  if (!on) return null;
+  const ch = _charDock.char;
+  return React.createElement('div', { className: 'wp-dock char-dock', style: { position: 'fixed', inset: 0, zIndex: 318, ...dockOuter('char') } },
+    React.createElement('div', { ref, style: { background: C.panel, borderRadius: 14, padding: 20, overflowY: 'auto', ...dockBox('char') } },
+      React.createElement(DockHandle, { who: 'char' }),
+      React.createElement('div', { style: { position: 'relative' } },
+        React.createElement('button', { onClick: charDockClose, title: 'Close', 'aria-label': 'Close',
+          style: { position: 'absolute', top: -21, right: -5, background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted, zIndex: 1 } }, '✕'),
+        React.createElement(KanjiInfoCard, { key: ch, char: ch }),
+        React.createElement(CharWordsList, { char: ch, words: (_jaItems || []).filter(it => uniqueKanji(it.word).includes(ch)).sort((a, b) => compareReading(a, b)) }))));
 }
 const widePanelHead = () => ({ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 12, marginBottom: 12, borderBottom: `1px solid ${C.line}` });
 const widePanelRight = () => ({ flex: 1, minWidth: 0, borderLeft: `1px solid ${C.line}`, paddingLeft: 20 });
@@ -3374,7 +3418,8 @@ function WordPopup({ token, onClose, onAdd, existing }) {
   const [cedictReady, setCedictReady] = React.useState(!!cedictData);
   React.useEffect(() => { if (!cedictData) initCedict().then(() => setCedictReady(true)); }, []);
   const [override, setOverride] = React.useState(null); // {basic, surface} when navigating to a see-also word
-  const [kanjiView, setKanjiView] = React.useState(null); // single kanji being inspected from the headword
+  const [kanjiView, setKanjiViewIn] = React.useState(null); // single kanji being inspected from the headword
+  const setKanjiView = (ch) => { if (ch && charDockShow(ch)) return; setKanjiViewIn(ch); };   // (beside the text: in the character panel)
   const activeToken = override || token;
   const lookup = activeToken ? (activeToken.basic || activeToken.surface) : null;
 
@@ -3599,14 +3644,14 @@ function WordPopup({ token, onClose, onAdd, existing }) {
               React.createElement('div', { style: { flex: 1, minWidth: 0 } }, sensesEl),
               (moreEl || exEl) ? React.createElement('div', { className: 'wp-right', style: widePanelRight() }, moreEl, exEl) : null))
         : React.createElement(React.Fragment, null,
-      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 } },
+      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10, position: 'relative' } },
         React.createElement('div', null,
           backEls,
           React.createElement('div', { style: { fontSize: 30, fontWeight: 700, color: C.ink, lineHeight: 1.1 } },
             React.createElement(TappableKanji, { text: lookup, onTapKanji: (ch) => setKanjiView(ch) })),
           reading && reading !== lookup && React.createElement('div', { style: { fontSize: 14, color: C.muted, marginTop: 2 } }, reading)
         ),
-        closeEl
+        docked ? React.createElement('div', { style: { position: 'absolute', top: -21, right: -5 } }, closeEl) : closeEl
       ),
       sensesEl,
       moreEl,
@@ -3958,7 +4003,8 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
   useDockHeight(panelRef, 'word', isOpen && !!docked);
   useDockAuto(isOpen && isWide);
   // A character opened from this popup (its own card, shown in place of the word).
-  const [charView, setCharView] = React.useState(null);
+  const [charView, setCharViewIn] = React.useState(null);
+  const setCharView = (ch) => { if (ch && charDockShow(ch)) return; setCharViewIn(ch); };   // (beside the text: in the character panel)
   React.useEffect(() => { setAdded(false); setCharView(null); }, [entry && entry.simp]);
   if (!entry) return null;
   const showTrad = entry.trad && entry.trad !== entry.simp;
@@ -4067,9 +4113,11 @@ function ChineseWordPopup({ entry, onClose, onOpenDict, inUserDict, onTapJa, wid
           React.createElement('div', { className: 'wp-right', style: widePanelRight() },
             React.createElement(JapaneseBreakdown, { simp: entry.simp, trad: entry.trad, onOpenDict, inUserDict, onTapJa, onTapChar: setCharView })))
       ) : React.createElement(React.Fragment, null,
-      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' } },
+      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', position: 'relative' } },
         zhTitleEl,
-        (!docked && splitIconEl) ? React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 } }, splitIconEl, zhCloseEl) : zhCloseEl
+        // (Docked at the side: the cross sits up by the grip, so the word and its pinyin have the whole width.)
+        docked ? React.createElement('div', { style: { position: 'absolute', top: -21, right: -5 } }, zhCloseEl)
+          : splitIconEl ? React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 } }, splitIconEl, zhCloseEl) : zhCloseEl
       ),
       zhLabelEl(10),
       zhDefsEl,
@@ -7515,6 +7563,9 @@ function RailIcon({ name, size }) {
   if (name === 'account') return sv(e('circle', { cx: 12, cy: 12, r: 3 }), e('path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z' }));
   if (name === 'left') return sv(e('path', { d: 'M14.5 6l-6 6 6 6' }));
   if (name === 'right') return sv(e('path', { d: 'M9.5 6l6 6-6 6' }));
+  if (name === 'up') return sv(e('path', { d: 'M6 14.5l6-6 6 6' }));
+  if (name === 'down') return sv(e('path', { d: 'M6 9.5l6 6 6-6' }));
+  if (name === 'grip') return sv(e('path', { d: 'M8 9h.01M12 9h.01M16 9h.01M8 15h.01M12 15h.01M16 15h.01', strokeWidth: 2.6 }));
   return null;
 }
 // "Pop out": a window with a small one inside it.
@@ -11970,13 +12021,14 @@ function App() {
       mode==='kanji' && React.createElement(KanjiMode, { wide: dictWide, viewW, items, zhWords, onEditWord:setEditWordTarget, onPopupKanji:setKanjiPopup, search:dictSearch, setSearch:setDictSearch, returnTo:dictReturnRef.current, onReturn:returnFromDictionary, openKanjiChar:dictOpenKanji, onOpenKanjiDone:()=>setDictOpenKanji(null) })
     ),
     (mode==='words' || mode==='read' || mode==='kanji') && React.createElement(BackToTop, null),
-    _POP && React.createElement(PopLights, null)
+    _POP && React.createElement(PopLights, null),
+    React.createElement(CharDockHost, null)
   );
 }
 
 // Two panes: the window holds two copies of the app, the main one and a narrower side one,
 // with a bar between them that can be dragged. Closing either goes back to the app alone.
-const RAIL_TUCK_KEY = 'kanji-rail-tucked';
+const RAIL_TUCK_KEY = 'kanji-rail-tucked', RAIL_POS_KEY = 'kanji-rail-pos';
 function SplitShell() {
   const MIN_SIDE = 420, MIN_MAIN = 420;
   const [share, setShare] = useState(() => { let v = 0; try { v = parseFloat(sessionStorage.getItem('kanji-split-share')); } catch (e) {} return (v > 0 && v < 1) ? v : 0.36; });
@@ -11986,6 +12038,16 @@ function SplitShell() {
   const dual = splitIsOn();                                   // two panes (one: the app with its left bar)
   const [rail, setRail] = useState(railWanted);               // the left bar is in use ("Wide layout" on)
   const [tucked, setTucked] = useState(() => { try { return localStorage.getItem(RAIL_TUCK_KEY) === '1'; } catch (e) { return false; } });
+  // Where the bar sits: the middle of the left, right, top or bottom edge. Dragging it by the
+  // grip under the cog shows the other places; dropped on one, it stays there.
+  const [pos, setPos] = useState(() => { let v = ''; try { v = localStorage.getItem(RAIL_POS_KEY); } catch (e) {} return ['left', 'right', 'top', 'bottom'].includes(v) ? v : 'left'; });
+  const [barDrag, setBarDrag] = useState(null);               // { x, y } while the bar is being dragged
+  const zoneAt = (x, y) => { const w = window.innerWidth, h = window.innerHeight;
+    const pts = { left: [0, h / 2], right: [w, h / 2], top: [w / 2, 0], bottom: [w / 2, h] };
+    let best = null, bd = 200;
+    Object.keys(pts).forEach(k => { const d = Math.hypot(x - pts[k][0], y - pts[k][1]); if (d < bd) { bd = d; best = k; } });
+    return best; };
+  const barDrop = (e) => { const z = zoneAt(e.clientX, e.clientY); setBarDrag(null); if (z && z !== pos) { setPos(z); try { localStorage.setItem(RAIL_POS_KEY, z); } catch (err) {} } };
   const [active, setActive] = useState(1);                    // the pane last clicked in: the one the bar acts on
   const [info, setInfo] = useState({});                       // { 1: { tab, alert }, 2: ... } as the panes report it
   const frames = useRef({}), activeRef = useRef(1);
@@ -12047,21 +12109,41 @@ function SplitShell() {
     React.createElement('rect', { x: 0.75, y: 0.75, width: 7.5, height: 11.5, rx: 1.5, fill: (state === 'lit' || state === 'cross') ? 'currentColor' : 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeDasharray: state === 'dash' ? '2 2' : undefined }),
     state === 'cross' && React.createElement('path', { d: 'M1.5 1.5 L7.5 11.5 M7.5 1.5 L1.5 11.5', stroke: C.header, strokeWidth: 1.3, strokeLinecap: 'round' }));
   const splitLabel = !dual ? 'Two panes side by side' : (cur === 1 ? 'Close the left pane' : 'Close the right pane');
-  // The bar lies over the page's left edge, halfway down and only as tall as its icons: the
-  // page keeps its whole width, and nothing moves when the bar is tucked away or brought back.
-  const railEl = rail && React.createElement('div', { className: 'rail', style: { position: 'absolute', left: 0, top: '50%', transform: 'translateY(-50%)', zIndex: 5, display: 'flex', alignItems: 'center' } },
-    !tucked && React.createElement('div', { className: 'rail-bar', style: { width: 46, boxSizing: 'border-box', background: C.header, color: hc, borderRadius: '0 14px 14px 0',
-        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: '12px 0', boxShadow: '0 2px 12px rgba(0,0,0,0.18)' } },
+  // The bar lies over the page's edge, halfway along it and only as long as its icons: the
+  // page keeps its whole size, and nothing moves when the bar is tucked away or brought back.
+  const flat = pos === 'top' || pos === 'bottom';             // lying down
+  const place = { left: { left: 0, top: '50%', transform: 'translateY(-50%)', flexDirection: 'row' }, right: { right: 0, top: '50%', transform: 'translateY(-50%)', flexDirection: 'row-reverse' },
+    top: { top: 0, left: '50%', transform: 'translateX(-50%)', flexDirection: 'column' }, bottom: { bottom: 0, left: '50%', transform: 'translateX(-50%)', flexDirection: 'column-reverse' } };
+  const round = { left: '0 14px 14px 0', right: '14px 0 0 14px', top: '0 0 14px 14px', bottom: '14px 14px 0 0' }[pos];
+  const tabRound = { left: '0 8px 8px 0', right: '8px 0 0 8px', top: '0 0 8px 8px', bottom: '8px 8px 0 0' }[pos];
+  const inward = { left: 'right', right: 'left', top: 'down', bottom: 'up' }[pos], outward = { left: 'left', right: 'right', top: 'up', bottom: 'down' }[pos];
+  const zoneBox = (k) => ({ left: { left: 0, top: '50%', transform: 'translateY(-50%)', width: 46, height: 300 }, right: { right: 0, top: '50%', transform: 'translateY(-50%)', width: 46, height: 300 },
+    top: { top: 0, left: '50%', transform: 'translateX(-50%)', width: 300, height: 46 }, bottom: { bottom: 0, left: '50%', transform: 'translateX(-50%)', width: 300, height: 46 } }[k]);
+  const overZone = barDrag ? zoneAt(barDrag.x, barDrag.y) : null;
+  const railEl = rail && React.createElement('div', { className: 'rail', 'data-pos': pos,
+      style: barDrag ? { position: 'absolute', left: barDrag.x, top: barDrag.y, transform: 'translate(-50%, -50%)', zIndex: 21, display: 'flex', alignItems: 'center', flexDirection: place[pos].flexDirection, opacity: 0.85, pointerEvents: 'none' }
+        : { position: 'absolute', zIndex: 5, display: 'flex', alignItems: 'center', ...place[pos] } },
+    !tucked && React.createElement('div', { className: 'rail-bar', style: { boxSizing: 'border-box', background: C.header, color: hc, borderRadius: round,
+        display: 'flex', flexDirection: flat ? 'row' : 'column', alignItems: 'center', gap: 6, ...(flat ? { height: 46, padding: '0 12px' } : { width: 46, padding: '12px 0' }), boxShadow: '0 2px 12px rgba(0,0,0,0.18)' } },
       [['study', 'Study'], ['words', 'Words'], ['texts', 'Texts'], ['books', 'Books'], ['kanji', 'Dictionary']].map(([m, label]) => iconBtn(m, label)),
-      React.createElement('div', { style: { height: 14, flex: 'none' } }),   // (a gap between the tabs and the two buttons under them)
+      React.createElement('div', { style: flat ? { width: 14, flex: 'none' } : { height: 14, flex: 'none' } }),   // (a gap between the tabs and the buttons after them)
       React.createElement('button', { onClick: splitTap, title: splitLabel, 'aria-label': splitLabel, className: 'rail-split',
         style: { width: 34, height: 30, flex: 'none', borderRadius: 8, border: 'none', padding: 0, cursor: 'pointer', background: 'transparent', color: hc, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 3 } },
         !dual ? box('lit') : box(cur === 1 ? 'cross' : 'open'), !dual ? box('dash') : box(cur === 2 ? 'cross' : 'open')),
-      iconBtn('account', 'Settings')),
+      iconBtn('account', 'Settings'),
+      // The grip: drag the bar to another edge.
+      React.createElement('div', { className: 'rail-grip', title: 'Drag to move the bar', onPointerDown: (e) => { e.preventDefault(); setBarDrag({ x: e.clientX, y: e.clientY }); },
+        style: { width: flat ? 18 : 34, height: flat ? 34 : 18, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'grab', touchAction: 'none', color: hc, opacity: 0.5, transform: flat ? 'rotate(90deg)' : 'none' } },
+        React.createElement(RailIcon, { name: 'grip', size: 16 }))),
     React.createElement('button', { onClick: tuck, title: tucked ? 'Show the bar' : 'Tuck the bar away', 'aria-label': tucked ? 'Show the bar' : 'Tuck the bar away', className: 'rail-tab',
-      style: { flex: 'none', width: 14, height: 40, padding: 0, border: 'none', cursor: 'pointer',
-        background: C.header, color: hc, borderRadius: '0 8px 8px 0', display: 'flex', alignItems: 'center', justifyContent: 'center' } },
-      React.createElement(RailIcon, { name: tucked ? 'right' : 'left', size: 12 })));
+      style: { flex: 'none', ...(flat ? { width: 40, height: 14 } : { width: 14, height: 40 }), padding: 0, border: 'none', cursor: 'pointer',
+        background: C.header, color: hc, borderRadius: tabRound, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+      React.createElement(RailIcon, { name: tucked ? inward : outward, size: 12 })));
+  // While the bar is dragged: the four places as dashed outlines (the one under the pointer filled in), over a sheet that keeps the pointer.
+  const dragEls = barDrag && React.createElement('div', { onPointerMove: (e) => setBarDrag({ x: e.clientX, y: e.clientY }), onPointerUp: barDrop, onPointerCancel: () => setBarDrag(null),
+      style: { position: 'fixed', inset: 0, zIndex: 20, cursor: 'grabbing' } },
+    ['left', 'right', 'top', 'bottom'].filter(k => k !== pos).map(k => React.createElement('div', { key: k, className: 'rail-zone', 'data-zone': k,
+      style: { position: 'absolute', ...zoneBox(k), boxSizing: 'border-box', border: `2px dashed ${C.accentText}`, borderRadius: 12, background: overZone === k ? C.accentText : 'transparent', opacity: overZone === k ? 0.35 : 0.8 } })));
   return React.createElement('div', { ref: boxRef, style: { position: 'fixed', inset: 0, display: 'flex', background: C.page } },
     railEl,
     frame(1, { flex: 1 }),
@@ -12071,7 +12153,8 @@ function SplitShell() {
     dual && frame(2, { flex: 'none', width: `max(${MIN_SIDE}px, ${(share * 100).toFixed(2)}%)` }),
     // While dragging, a sheet over both panes so the pointer is not lost to them.
     drag && React.createElement('div', { onPointerMove: move, onPointerUp: end, onPointerCancel: end, onPointerLeave: end,
-      style: { position: 'fixed', inset: 0, zIndex: 10, cursor: 'col-resize' } }));
+      style: { position: 'fixed', inset: 0, zIndex: 10, cursor: 'col-resize' } }),
+    dragEls);
 }
 
 ReactDOM.render(React.createElement(_SPLIT ? SplitShell : App), document.getElementById('root'));
