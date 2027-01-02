@@ -937,7 +937,7 @@ const CUSTOM_GROUPS = [
     ['pageLink', 'Links on the page', 'Edit, Pop out, Back, + and ? beside a paragraph']]],
   ['Writing', [['ink', 'Normal text'], ['muted', 'Small text', 'translations, readings'], ['accentText', 'Highlights', 'pinyin, labels, outlines']]],
   // (In my list / Mastered: the word's colour in reading text, and its row on the Words tab.)
-  ['Words', [['wordDeck', 'In my list', 'in texts, and its row on Words'], ['wordMastered', 'Mastered', 'in texts, and its row on Words'], ['wordPick', 'Picked word', 'behind the word while its pop-up is open']]],
+  ['Words', [['wordDeck', 'In my list', 'in texts, and its row on Words'], ['wordMastered', 'Mastered', 'in texts, and its row on Words'], ['wordPick', 'Picked word', 'behind the word while its pop-up is open'], ['wordName', 'Character names', 'names you added to a book']]],
   ['Right and wrong', [['correct', 'Correct', 'ticks, mastered count, right answers'], ['wrong', 'Wrong', 'wrong answers']]],
 ];
 const isHex6 = (h) => typeof h === 'string' && /^#[0-9a-f]{6}$/i.test(h);
@@ -983,6 +983,7 @@ function customShown(t, key) {
     const mx = (x, y) => ('0' + Math.round(x * 0.22 + y * 0.78).toString(16)).slice(-2);
     return '#' + mx(a.r, b.r) + mx(a.g, b.g) + mx(a.b, b.b);
   }
+  if (key === 'wordName' && !t.wordName) return themeHex(t, t.labelJ);   // (until picked: the other language's colour)
   if (key === 'pageLink' && !isHex6(t[key])) {   // (on the page itself: the colour small text has there, not the one it has on a card)
     const m = typeof t[key] === 'string' && /var\((--t-[a-z]+)\)/.exec(t[key]);
     const first = m && t.surfaceCss && new RegExp(m[1] + ':(#[0-9a-fA-F]{6})').exec(t.surfaceCss);
@@ -997,7 +998,7 @@ function applyCustomColors(r, ov0) {
   if (isHex6(ov.wordMastered)) ov.softGreen = ov.wordMastered;
   const t = { ...r }, has = (k) => isHex6(ov[k]);
   let css = '';
-  ['page', 'header', 'card', 'panel', 'paper', 'muted', 'softGold', 'wrong', 'quiet', 'pageLink'].forEach(k => { if (has(k)) t[k] = ov[k]; });
+  ['page', 'header', 'card', 'panel', 'paper', 'muted', 'softGold', 'wrong', 'quiet', 'pageLink', 'wordName'].forEach(k => { if (has(k)) t[k] = ov[k]; });
   // (Where words in your list sit on a plain card, they follow the card you picked.)
   if (has('card') && !has('softGold') && r.softGold === r.card) t.softGold = ov.card;
   if (has('accent')) { if (!r.duo && r.accent2 === r.accent) t.accent2 = ov.accent; t.accent = ov.accent; }
@@ -3176,7 +3177,8 @@ const widePanelRight = () => ({ flex: 1, minWidth: 0, borderLeft: `1px solid ${C
 // The small settings button beside the area's X opens adjust mode: there the bar and the
 // area can each be dragged to the top or the bottom of the screen, and the area made taller
 // or shorter by its edge. Done saves that on this device.
-const STRIP_KEY = 'kanji-word-strip', STRIP_PLACE_KEY = 'kanji-strip-place';
+const STRIP_KEY = 'kanji-word-strip', STRIP_PLACE_KEY = 'kanji-strip-place', STRIP_ORDER_KEY = 'kanji-strip-order';
+const stripOrder = () => { try { const v = JSON.parse(localStorage.getItem(STRIP_ORDER_KEY) || 'null'); return Array.isArray(v) ? v.filter(k => typeof k === 'string') : []; } catch (e) { return []; } };
 const STRIP_BAR_H = 44, STRIP_AREA_H = 132, STRIP_AREA_MIN = 84;
 const stripSettingOn = () => { try { return localStorage.getItem(STRIP_KEY) === 'on'; } catch (e) { return false; } };
 const stripClampH = (h) => Math.max(STRIP_AREA_MIN, Math.min(Math.floor(window.innerHeight * 0.5), Math.round(h) || STRIP_AREA_H));
@@ -3200,6 +3202,12 @@ function WordStrip({ buttons, onClose, children, extra }) {
   const [adjust, setAdjust] = React.useState(false);
   const [drag, setDrag] = React.useState(null);     // { who, dy } while one of the two is being moved
   const placeRef = React.useRef(place); placeRef.current = place;
+  // The order of the bar's buttons is yours: in adjust mode, drag one sideways to another place.
+  const [order, setOrder] = React.useState(stripOrder);
+  const [reKey, setReKey] = React.useState(null);   // the button being moved
+  const at = (k) => { const i = order.indexOf(k); return i < 0 ? 999 : i; };
+  const ordered = buttons.map((b, i) => ({ b, i })).sort((x, y) => (at(x.b.key) - at(y.b.key)) || (x.i - y.i)).map(x => x.b);
+  const orderRef = React.useRef([]); orderRef.current = ordered.map(b => b.key);
   // The corner buttons take room on the first lines only: the text under them runs the full width.
   const cornerRef = React.useRef(null);
   const [corner, setCorner] = React.useState({ w: 46, h: 28 });
@@ -3240,9 +3248,7 @@ function WordStrip({ buttons, onClose, children, extra }) {
   };
   // Dropped on the side where the other one is: past its middle (towards the screen's edge)
   // it goes outside it, otherwise between it and the text.
-  const moveStart = (who) => (e) => follow(e,
-    (dy) => setDrag({ who, dy }),
-    (ev) => {
+  const dropped = (who, ev) => {
       setDrag(null);
       if (ev.type === 'pointercancel') return;
       const side = ev.clientY < window.innerHeight / 2 ? 'top' : 'bottom', other = who === 'bar' ? 'area' : 'bar';
@@ -3252,9 +3258,24 @@ function WordStrip({ buttons, onClose, children, extra }) {
         if (o[other] === side && r) { const mid = (r.top + r.bottom) / 2, outer = side === 'bottom' ? ev.clientY > mid : ev.clientY < mid; next.edge = outer ? who : other; }
         return next;
       });
-    });
+  };
+  const moveStart = (who) => (e) => follow(e, (dy) => setDrag({ who, dy }), (ev) => dropped(who, ev));
+  // On the bar: a drag that goes sideways moves the button it started on to another place; one
+  // that goes up or down moves the whole bar, as before.
+  const barStart = (e) => {
+    const r = e.currentTarget.getBoundingClientRect(), n = orderRef.current.length || 1, slot = r.width / n, x0 = e.clientX;
+    const key = orderRef.current[Math.max(0, Math.min(n - 1, Math.floor((x0 - r.left) / slot)))];
+    let kind = null;
+    follow(e, (dy, ev) => {
+      const dx = ev.clientX - x0;
+      if (!kind) { if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return; kind = Math.abs(dx) > Math.abs(dy) ? 'order' : 'move'; if (kind === 'order') setReKey(key); }
+      if (kind === 'move') { setDrag({ who: 'bar', dy }); return; }
+      const to = Math.max(0, Math.min(n - 1, Math.floor((ev.clientX - r.left) / slot)));
+      if (orderRef.current[to] !== key) { const keys = orderRef.current.filter(k => k !== key); keys.splice(to, 0, key); setOrder(keys); }
+    }, (ev) => { setReKey(null); if (kind === 'move') dropped('bar', ev); else setDrag(null); });
+  };
   const sizeStart = (e) => { const h0 = placeRef.current.h, sign = placeRef.current.area === 'bottom' ? -1 : 1; follow(e, (dy) => setPlace(o => ({ ...o, h: stripClampH(h0 + sign * dy) })), () => {}); };
-  const done = () => { try { localStorage.setItem(STRIP_PLACE_KEY, JSON.stringify(placeRef.current)); } catch (err) {} setAdjust(false); };
+  const done = () => { try { localStorage.setItem(STRIP_PLACE_KEY, JSON.stringify(placeRef.current)); localStorage.setItem(STRIP_ORDER_KEY, JSON.stringify(orderRef.current)); } catch (err) {} setAdjust(false); };
   const base = 'var(--strip-base, 0px)';
   const shared = place.bar === place.area;
   const edgeIs = place.edge || (place.bar === 'bottom' ? 'area' : 'bar');     // (only matters when they share a side)
@@ -3272,11 +3293,12 @@ function WordStrip({ buttons, onClose, children, extra }) {
     // (Answers the finger lifting too: a tap straight after a drag does not always come through as a click.)
     adjust && React.createElement('button', { onClick: done, onPointerUp: done, className: 'wstrip-done',
       style: { ...btn(C.accent, 'white'), flex: 'unset', position: 'fixed', left: '50%', top: doneY, transform: 'translate(-50%, -50%)', zIndex: 60, padding: '10px 28px' } }, 'Done'),
-    !_POP && React.createElement('div', { className: 'wstrip wstrip-bar', onPointerDown: adjust ? moveStart('bar') : undefined,
+    !_POP && React.createElement('div', { className: 'wstrip wstrip-bar', onPointerDown: adjust ? barStart : undefined,
       style: { ...barPos, height: STRIP_BAR_H, display: 'flex', background: C.panel, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, ...outline, ...moving('bar') } },
-      buttons.map(b => React.createElement('button', { key: b.key, onClick: (b.disabled || adjust) ? undefined : b.onClick, disabled: !!b.disabled, title: b.title, 'aria-label': b.title,
+      ordered.map(b => React.createElement('button', { key: b.key, 'data-sb': b.key, onClick: (b.disabled || adjust) ? undefined : b.onClick, disabled: !!b.disabled, title: b.title, 'aria-label': b.title,
         style: { flex: 1, minWidth: 0, border: 'none', background: 'none', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17, fontWeight: 600, lineHeight: 1,
-          color: b.tint || (b.on ? C.accentText : C.ink), opacity: (b.disabled && !b.on) ? 0.3 : 1, cursor: b.disabled ? 'default' : 'pointer', pointerEvents: adjust ? 'none' : undefined } },
+          color: b.tint || (b.on ? C.accentText : C.ink), opacity: (b.disabled && !b.on) ? (adjust ? 0.6 : 0.3) : 1, cursor: b.disabled ? 'default' : 'pointer', pointerEvents: adjust ? 'none' : undefined,
+          ...(reKey === b.key ? { outline: `2px solid ${C.accentText}`, outlineOffset: -5, borderRadius: 10 } : {}) } },
         b.icon ? React.createElement(StripIcon, { name: b.icon }) : b.label))),
     React.createElement('div', { className: 'wstrip wstrip-area', onPointerDown: adjust ? moveStart('area') : undefined,
       style: { ...areaPos, height: areaH, background: C.panel, borderTop: `1px solid ${C.line}`, borderBottom: `1px solid ${C.line}`, display: 'flex', flexDirection: 'column', ...outline, ...moving('area') } },
@@ -3662,6 +3684,119 @@ function WordPopup({ token, onClose, onAdd, existing }) {
   );
 }
 
+// -- A book's characters (people's names) --------------------------------------------------
+// book.names = [{ name, reading }]: names you added on the book's page (the person icon).
+// While one of the book's chapters is open, a name in the text is one unit in a colour of its
+// own (the other language's colour, or "Character names" in Customise colours), with the
+// reading you gave above it, or with no reading given the characters' usual readings. A tap
+// shows the name, not a dictionary entry. Names are at least two characters long.
+let _bookNames = [], _bookNamesZh = false, _namesVer = 0, _namesSig = '';
+function namesSet(book) {
+  const list = (book && Array.isArray(book.names)) ? book.names.filter(n => n && typeof n.name === 'string' && [...n.name].length >= 2) : [];
+  const sig = list.length ? (book.lang === 'zh' ? 'z' : 'j') + JSON.stringify(list) : '';
+  if (sig === _namesSig) return;
+  _namesSig = sig; _bookNames = list.slice().sort((a, b) => b.name.length - a.name.length); _bookNamesZh = !!book && book.lang === 'zh'; _namesVer++;
+  setTimeout(() => window.dispatchEvent(new Event('kanji-names')), 0);
+}
+function useNamesVer() {
+  const [v, setV] = React.useState(_namesVer);
+  React.useEffect(() => { const f = () => setV(_namesVer); window.addEventListener('kanji-names', f); return () => window.removeEventListener('kanji-names', f); }, []);
+  return v;
+}
+const nameColor = (zh) => C.wordName || (zh ? C.labelJ : C.labelC);
+// Chinese: the text cut at the names first, the rest split into words as always.
+function zhWithNames(sentence) {
+  if (!_bookNames.length || !_bookNamesZh) return segmentChinese(sentence);
+  const re = new RegExp('(' + _bookNames.map(n => n.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')');
+  const out = [];
+  (sentence || '').split(re).forEach((part, k) => {
+    if (!part) return;
+    if (k % 2) out.push({ text: part, zh: true, nm: _bookNames.find(n => n.name === part) });
+    else out.push(...segmentChinese(part));
+  });
+  return out;
+}
+// The reading shown for a Chinese name: yours, else each character's usual one.
+function zhNameReading(nm) {
+  if (nm.reading && nm.reading.trim()) return nm.reading.trim();
+  return [...nm.name].map(ch => { const e = _cedictEntry(ch); return (e && e.pinyin) ? e.pinyin.split(/\s+/)[0] : ''; }).filter(Boolean).join(' ');
+}
+// Japanese: the words that together spell a name become one.
+function jaWithNames(tokens) {
+  if (!tokens || !_bookNames.length || _bookNamesZh) return tokens;
+  const out = [];
+  for (let i = 0; i < tokens.length; i++) {
+    let hit = null;
+    for (const nm of _bookNames) {
+      let acc = '', j = i;
+      while (j < tokens.length && acc.length < nm.name.length) { acc += tokens[j].surface || ''; j++; }
+      if (acc === nm.name) { hit = { nm, end: j }; break; }
+    }
+    if (!hit) { out.push(tokens[i]); continue; }
+    const own = (hit.nm.reading || '').trim();
+    out.push({ surface: hit.nm.name, basic: hit.nm.name, pos: '名詞', reading: own || tokens.slice(i, hit.end).map(t => t.reading || t.surface || '').join(''), nm: hit.nm });
+    i = hit.end - 1;
+  }
+  return out;
+}
+// The small box a tapped name opens.
+let _namePop = null;
+function namePopOpen(v) { _namePop = v; window.dispatchEvent(new Event('kanji-namepop')); }
+function NamePopHost() {
+  const [, tick] = React.useState(0);
+  React.useEffect(() => { const f = () => tick(n => n + 1); window.addEventListener('kanji-namepop', f); return () => window.removeEventListener('kanji-namepop', f); }, []);
+  useBack(!!_namePop, () => namePopOpen(null));
+  if (!_namePop) return null;
+  const v = _namePop, close = () => namePopOpen(null);
+  return React.createElement('div', { onClick: close, className: 'name-pop',
+    style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 330, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
+    React.createElement('div', { onClick: e => e.stopPropagation(), style: { background: C.panel, borderRadius: 14, padding: '18px 20px 20px', width: '100%', maxWidth: 300, boxSizing: 'border-box', position: 'relative' } },
+      React.createElement('button', { onClick: close, title: 'Close', 'aria-label': 'Close', style: { position: 'absolute', top: 10, right: 12, background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕'),
+      React.createElement('div', { lang: v.zh ? 'zh-Hans' : 'ja', style: { fontSize: 30, fontWeight: 700, color: C.ink, lineHeight: 1.2, paddingRight: 28 } }, v.name),
+      v.reading && React.createElement('div', { style: { fontSize: 16, fontWeight: 600, color: C.labelC, marginTop: 4 } }, v.reading),
+      React.createElement('div', { style: { fontSize: 11, color: nameColor(v.zh), letterSpacing: 1, marginTop: 10, textTransform: 'uppercase' } }, 'Character'),
+      React.createElement('div', { style: { fontSize: 13, color: C.muted, marginTop: 3 } }, 'A name in this book.')));
+}
+// The list behind the person icon: add a name (and, if the characters' usual reading is not
+// right, its reading), or take one out.
+function BookNamesSheet({ book, onClose, onSave }) {
+  const [name, setName] = React.useState(''), [reading, setReading] = React.useState(''), [err, setErr] = React.useState('');
+  const zh = book.lang === 'zh', names = book.names || [];
+  const add = () => {
+    const n = name.replace(/\s+/g, ''), r = reading.trim();
+    if ([...n].length < 2) { setErr('A name needs at least two characters.'); return; }
+    onSave([...names.filter(x => x.name !== n), r ? { name: n, reading: r } : { name: n }]);
+    setName(''); setReading(''); setErr('');
+  };
+  const field = { flex: 1, minWidth: 0, padding: '9px 10px', borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 15, outline: 'none', background: C.card, color: C.ink, boxSizing: 'border-box' };
+  return React.createElement('div', { onClick: onClose,
+    style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' } },
+    React.createElement('div', { onClick: e => e.stopPropagation(),
+      style: { background: C.paper, borderRadius: '16px 16px 0 0', padding: '20px 20px 28px', width: '100%', maxWidth: 480, maxHeight: '85vh', overflowY: 'auto', boxSizing: 'border-box', overscrollBehavior: 'contain' } },
+      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 4 } },
+        React.createElement('div', { style: { fontSize: 15, fontWeight: 700, color: C.ink } }, names.length ? `${names.length} character${names.length === 1 ? '' : 's'}` : 'Characters'),
+        React.createElement('button', { onClick: onClose, style: { background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted, padding: 0, lineHeight: 1 } }, '✕')),
+      React.createElement('div', { style: { fontSize: 12, color: C.muted, marginBottom: 10, lineHeight: 1.5 } }, 'A name added here is kept together in this book, in its own colour.'),
+      names.map(n => React.createElement('div', { key: n.name, style: { display: 'flex', alignItems: 'baseline', gap: 10, padding: '8px 0', borderBottom: `1px solid ${C.line}` } },
+        React.createElement('span', { lang: zh ? 'zh-Hans' : 'ja', style: { fontSize: 17, fontWeight: 600, color: nameColor(zh) } }, n.name),
+        React.createElement('span', { style: { flex: 1, minWidth: 0, fontSize: 13, color: C.muted } }, n.reading || ''),
+        React.createElement('button', { onClick: () => onSave(names.filter(x => x.name !== n.name)), title: 'Remove', 'aria-label': 'Remove ' + n.name,
+          style: { background: 'none', border: 'none', fontSize: 15, cursor: 'pointer', color: C.muted, padding: '0 2px', flexShrink: 0 } }, '✕'))),
+      React.createElement('div', { style: { display: 'flex', gap: 8, marginTop: 14 } },
+        React.createElement('input', { value: name, onChange: e => { setName(e.target.value); setErr(''); }, placeholder: 'Name', 'aria-label': 'Name', lang: zh ? 'zh-Hans' : 'ja', style: field,
+          onKeyDown: e => { if (e.key === 'Enter') add(); } }),
+        React.createElement('input', { value: reading, onChange: e => setReading(e.target.value), placeholder: 'Reading (optional)', 'aria-label': 'Reading (optional)', style: field,
+          onKeyDown: e => { if (e.key === 'Enter') add(); } })),
+      err && React.createElement('div', { style: { fontSize: 12, color: C.wrong, marginTop: 6 } }, err),
+      React.createElement('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: 10 } },
+        React.createElement('button', { onClick: add, disabled: !name.trim(),
+          style: { background: name.trim() ? C.accent : C.quiet, color: name.trim() ? bestText(C.accent) : C.muted, border: 'none', borderRadius: 8, padding: '9px 18px', fontSize: 14, fontWeight: 600, cursor: name.trim() ? 'pointer' : 'default' } }, 'Add'))));
+}
+function PersonIcon({ size }) {
+  return React.createElement('svg', { width: size || 16, height: size || 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block', flexShrink: 0 }, 'aria-hidden': true },
+    React.createElement('circle', { cx: 12, cy: 8, r: 4 }), React.createElement('path', { d: 'M4.5 21a7.5 7.5 0 0 1 15 0' }));
+}
+
 // A saved word's example sentence: Chinese words' sentences render like Chinese
 // in texts (tappable words, pinyin as the reading), Japanese ones as before.
 function SentenceText({ sentence, zh, onTapWord, furigana = true }) {
@@ -3679,13 +3814,21 @@ function TappableSentence({ sentence, onTapWord, furigana = true, statusMap }) {
     setTokens(null);
     tokenizeSentence(sentence, setTokens);
   }, [sentence]);
+  const namesVer = useNamesVer();   // (the book's character names changed: put the words together again)
+  const shown = React.useMemo(() => jaWithNames(tokens), [tokens, namesVer, _namesVer]);
 
   if (!tokens) {
     // Fallback: plain sentence while tokenizing
     return React.createElement('span', null, sentence);
   }
   return React.createElement('span', null,
-    tokens.map((t, i) => {
+    shown.map((t, i) => {
+      if (t.nm) {   // one of the book's characters
+        const rd = kataToHira(t.reading || ''), col = nameColor(false);
+        return React.createElement('span', { key: i, className: 'tw tw-name', onClick: () => namePopOpen({ name: t.surface, reading: rd !== t.surface ? rd : '', zh: false }),
+          style: { cursor: 'pointer', borderBottom: `1px dotted ${col}`, paddingBottom: 1, color: col } },
+          (rd && rd !== t.surface) ? React.createElement('ruby', null, t.surface, React.createElement('rt', { style: furigana ? undefined : { visibility: 'hidden' } }, rd)) : t.surface);
+      }
       const hasJa = [...(t.surface||'')].some(ch => isKanjiChar(ch) || (ch >= 'ぁ' && ch <= 'ヿ'));
       const tappable = hasJa && t.pos && !['助詞','助動詞','記号'].includes(t.pos);
       if (!tappable) return React.createElement('span', { key: i }, t.surface);
@@ -3734,13 +3877,21 @@ function TappableChinese({ sentence, onTapZh, pinyin }) {
   const [ready, setReady] = React.useState(!!cedictData);
   React.useEffect(() => { if (!cedictData) initCedict().then(() => setReady(true)); }, []);
   const splitVer = useZhSplitVer();   // (your own corrections changed: split again)
-  const segs = React.useMemo(() => segmentChinese(sentence), [sentence, ready, splitVer]);
+  const namesVer = useNamesVer();     // (the book's character names changed: split again)
+  const segs = React.useMemo(() => zhWithNames(sentence), [sentence, ready, splitVer, namesVer, _namesVer]);
   const fixes = React.useMemo(() => pinyin ? zhReadingFixes(segs) : {}, [segs, pinyin]);
   // lang="zh-Hans" so the browser uses a Chinese font for these runs (correct
   // punctuation placement) instead of the page's Japanese default.
   return React.createElement('span', { lang: 'zh-Hans' },
     segs.map((s, i) => {
       if (!s.zh) return React.createElement('span', { key: i }, s.text);
+      if (s.nm) {   // one of the book's characters: one unit, its own colour, your reading
+        const rd = zhNameReading(s.nm), col = nameColor(true);
+        const st = { cursor: 'pointer', borderBottom: `1px dotted ${col}`, paddingBottom: 1, color: col };
+        const tap = () => namePopOpen({ name: s.text, reading: rd, zh: true });
+        return (pinyin && rd) ? React.createElement('ruby', { key: i, className: 'tw tw-name', onClick: tap, style: st }, s.text, React.createElement('rt', { className: 'py' }, pinyinJoined(rd)))
+          : React.createElement('span', { key: i, className: 'tw tw-name', onClick: tap, style: st }, s.text);
+      }
       // Every Chinese word is tappable (underlined), like Japanese words - even if
       // no dictionary entry is found the popup will say so, rather than the word
       // being silently plain text.
@@ -5373,7 +5524,7 @@ function AccountScreen({ onClose, onReset, onLogout, onExport, onExportZh, onDel
       'Size of processed text in the Texts and Books tabs. Change it any time.'),
     (() => {
       // Stepper: \u2212 \u6f22 + ; the kanji preview grows to the chosen size.
-      const SIZES = [[15, 'Small'], [18, 'Default'], [22, 'Large'], [26, 'XL']];
+      const SIZES = [[15, 'Small'], [18, 'Default'], [22, 'Large'], [26, 'XL'], [30, 'XXL']];   // (XXL: a book's translation text grows too)
       let idx = SIZES.findIndex(([px]) => px === readSize);
       if (idx < 0) idx = 1;
       const stepBtn = (label, disabled, to) => React.createElement('button', {
@@ -6122,6 +6273,16 @@ function mtlUntranslated(t) {
   const cjk = (s.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/g) || []).length;
   return cjk / s.length >= 0.34;
 }
+// A paragraph the whole-chapter and whole-book translation leave out: fewer than three
+// characters of the language (hanzi / kanji and kana): a "*" between scenes, "?!", a short
+// "是吗?". It counts as done. (The button beside a paragraph still translates any one of them.)
+const mtlCjkCount = (t) => ((t || '').toString().replace(/^zh>\s?/, '').match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/g) || []).length;
+const mtlSkip = (t) => !(t || '').toString().trim() || mtlCjkCount(t) < 3;
+// In the English (MTL) export, where such a paragraph has no translation: the original, with
+// "[TL] " in front when it has words to translate (easy to find afterwards), as it is when
+// it is only punctuation or symbols.
+const MTL_EXPORT_MARK = '[TL] ';
+const mtlExportFill = (src) => { const t = (src || '').toString().replace(/^zh>\s?/, '').trim(); return !mtlSkip(t) ? '' : (mtlCjkCount(t) ? MTL_EXPORT_MARK + t : t); };
 // Drop untranslated entries from a saved { paragraph: translation } map.
 function mtlCleanMap(m) {
   const out = {};
@@ -7690,7 +7851,7 @@ async function bookMtlCoverage(book, localOnly) {
     const paras = await (localOnly ? bookLocalGet : bookGet)(bookChapterKey(book.id, c));
     if (!Array.isArray(paras)) return { done, total: total || 1, missing: true };
     const map = mtlCleanMap(await bookLocalGet(bookTlKey(book.id, c)));
-    paras.forEach((p, i) => { if (!(p || '').trim()) return; total++; if (map[i]) done++; });
+    paras.forEach((p, i) => { if (mtlSkip(p)) return; total++; if (map[i]) done++; });
   }
   return { done, total };
 }
@@ -7714,7 +7875,7 @@ async function bookExportEpub(book, kind, cover) {
     paras.forEach((p, i) => {
       const src = (p || '').trim();
       if (!src) return;
-      if (!both) { out.push(`<p>${xmlLines(tl[i] || '')}</p>`); return; }
+      if (!both) { out.push(`<p>${xmlLines(tl[i] || mtlExportFill(src))}</p>`); return; }
       const o = own && own.at(i);
       const en = tl[i] || (o ? o.join('\n') : '');
       const note = bookNoteText(notes, i);
@@ -7935,9 +8096,11 @@ async function mtlTranslateParas(paras, zh, todo, h) {
   const clean = (i) => (paras[i] || '').replace(/^zh>\s?/, '').trim();
   const batches = [];
   let cur = [], size = 0;
+  // (Next to each other, or with only left-out paragraphs between them.)
+  const next2 = (a, b) => { for (let j = a + 1; j < b; j++) if (!mtlSkip(paras[j])) return false; return true; };
   todo.forEach(i => {
     const len = clean(i).length;
-    if (cur.length && (cur.length >= 20 || size + len > 3000 || i !== cur[cur.length - 1] + 1)) { batches.push(cur); cur = []; size = 0; }
+    if (cur.length && (cur.length >= 20 || size + len > 3000 || !next2(cur[cur.length - 1], i))) { batches.push(cur); cur = []; size = 0; }
     cur.push(i); size += len;
   });
   if (cur.length) batches.push(cur);
@@ -7987,7 +8150,7 @@ async function bookMtlStart(book, only) {
     if (!Array.isArray(paras)) continue;
     const key = bookTlKey(book.id, c);
     let map = mtlCleanMap(saved);
-    const todo = paras.map((p, i) => i).filter(i => !map[i] && (paras[i] || '').trim());
+    const todo = paras.map((p, i) => i).filter(i => !map[i] && !mtlSkip(paras[i]));
     if (!todo.length) continue;
     // Keep whatever the chapter screen saved meanwhile, then store this device's copy.
     const save = async () => { const now = await bookLocalGet(key); map = { ...mtlCleanMap(now), ...map }; await bookLocalPut(key, map); };
@@ -8601,6 +8764,8 @@ function BookCover({ src, title, width, tags }) {
 // paragraph you are on and returns to it.
 function BookChapter({ onPopOut, book, ch, onBack, onGo, onPos, onPatch, onOrganise, readerProps, notesOnly, embedded, onClose, onGoPara, backLabel, found, onStudyFromText }) {
   const [paras, setParas] = React.useState(undefined); // undefined = loading, null = unavailable
+  namesSet(book);                                        // this book's character names are the ones in force
+  React.useEffect(() => () => namesSet(null), []);
   const [editing, setEditing] = React.useState(false);   // Edit mode: line the uploaded translation up
   const boxRef = React.useRef(null);
   const posRef = React.useRef(0);
@@ -9026,7 +9191,7 @@ function BookChapter({ onPopOut, book, ch, onBack, onGo, onPos, onPatch, onOrgan
   const translateAll = async () => {
     if (!paras || (mtlRun && mtlRun.running)) return;
     if (_bookMtl.job && _bookMtl.job.running && _bookMtl.job.bookId === book.id) { setMtlRun({ done: 0, total: 0, failed: 0, note: 'The whole book is being translated.' }); return; }
-    const todo = paras.map((p, i) => i).filter(i => !tlRef.current[i] && (paras[i] || '').trim());
+    const todo = paras.map((p, i) => i).filter(i => !tlRef.current[i] && !mtlSkip(paras[i]));
     if (!todo.length) { setMtlRun({ done: 0, total: 0, failed: 0, note: 'Every paragraph already has one.' }); return; }
     mtlStop.current = false;
     let done = 0, failed = 0, quota = false;
@@ -9113,7 +9278,7 @@ function BookChapter({ onPopOut, book, ch, onBack, onGo, onPos, onPatch, onOrgan
           // on that line as often as possible; ProcessedText closes the gap when it has to drop.
           : { className: 'bk-tail', 'data-level': level, style: { float: 'right', display: 'flex', alignItems: 'center', gap: 4, lineHeight: 1, margin: `${level}px -4px 0 8px` } }, btns);
       })(),
-      below: (showOwn || showMtl || (notesOnly && noteText)) && React.createElement('div', { lang: 'en', style: { fontSize: 14, lineHeight: 1.6, color: C.muted, margin: '2px 0 6px 0', textAlign: 'justify', hyphens: 'auto', WebkitHyphens: 'auto' } },
+      below: (showOwn || showMtl || (notesOnly && noteText)) && React.createElement('div', { lang: 'en', style: { fontSize: ((readerProps && readerProps.baseSize) || 18) >= 30 ? 17 : 14, lineHeight: 1.6, color: C.muted, margin: '2px 0 6px 0', textAlign: 'justify', hyphens: 'auto', WebkitHyphens: 'auto' } },
         showOwn && ((items && items.length > 0)
           // Edit mode: every translation paragraph is its own row with its own moves.
           ? items.map((it, n) => React.createElement('div', { key: it.j, style: { marginTop: n ? 10 : 0 } },
@@ -9276,7 +9441,7 @@ function BookChapter({ onPopOut, book, ch, onBack, onGo, onPos, onPatch, onOrgan
     const running = !!(mtlRun && mtlRun.running);
     const marked = (book.marks || []).includes(ch);
     // Nothing left to translate here: the whole book, or this chapter, already has its machine translation.
-    const mtlOff = !running && (!!book.mtlFull || paras.every((p, i) => !(p || '').trim() || !!tl[i]));
+    const mtlOff = !running && (!!book.mtlFull || paras.every((p, i) => mtlSkip(p) || !!tl[i]));
     const el = React.createElement('div', { style: { background: C.paperDark, borderRadius: 10, padding: 14, fontSize: 12, color: C.muted, display: 'flex', flexDirection: 'column', gap: 9 } },
       hasTl
         ? React.createElement(React.Fragment, null,
@@ -9491,7 +9656,7 @@ function BookOrganise({ book, busy, onBack, onPatch, onAuto, onRemoveTl, onAddCh
         if (!Array.isArray(paras)) continue;
         const map = mtlCleanMap(await bookLocalGet(bookTlKey(book.id, c)));
         let done = 0, total = 0;
-        paras.forEach((p, i) => { if (!(p || '').trim()) return; total++; if (map[i]) done++; });
+        paras.forEach((p, i) => { if (mtlSkip(p)) return; total++; if (map[i]) done++; });
         out[c] = { done, total };
       }
       if (alive) setMtl(out);
@@ -10163,10 +10328,12 @@ function BooksMode({ readerProps, onStudyFromText }) {
             const nNotes = shownChs.reduce((a, c) => a + ((book.notes && book.notes[c] > 0) ? book.notes[c] : 0), 0), nMarks = (book.marks || []).filter(c => shownSet.has(c)).length;
             // Grammar explanations kept for now (24 hours) and not saved into a text yet.
             const nHelps = helpOpenFor(book.id).filter(h => shownSet.has(h.ch)).length;
-            if (!nNotes && !nMarks && !nHelps) return null;
+            const nNames = (book.names || []).length;
             const ib = (key, title, icon, n, onClick) => React.createElement('button', { key, title, onClick,
               style: { background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0', color: C.goldText, fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 } }, icon, n);
             return React.createElement('div', { style: { display: 'flex', gap: 16, marginTop: 8 } },
+              // The book's characters: names the text keeps together (always here, to add the first one).
+              ib('c', 'Characters', React.createElement(PersonIcon, { size: 16 }), nNames || null, () => setListOpen('names')),
               nNotes > 0 && ib('n', 'All notes', React.createElement(NoteIcon, { size: 16, written: true }), nNotes, () => setListOpen('notes')),
               nMarks > 0 && ib('m', 'Bookmarks', React.createElement(BookmarkIcon, { size: 14 }), nMarks, () => setListOpen('marks')),
               nHelps > 0 && ib('h', 'Grammar explanations not saved yet', React.createElement(HelpIcon, { size: 16, ring: true }), nHelps, () => setListOpen('helps')));
@@ -10257,6 +10424,7 @@ function BooksMode({ readerProps, onStudyFromText }) {
         const marks = shownChs.filter(c => (book.marks || []).includes(c));
         const total = noteChs.reduce((a, c) => a + book.notes[c], 0);
         const isNotes = listOpen === 'notes';
+        if (listOpen === 'names') return React.createElement(BookNamesSheet, { book, onClose: close, onSave: (names) => patchBook(book.id, { names }) });
         if (listOpen === 'helps') {
           // Explanations still to save: tap one to open it at its paragraph.
           const helps = helpOpenFor(book.id).filter(h => shownSet.has(h.ch));
@@ -11209,6 +11377,9 @@ function App() {
   // The two-pane button: only with a mouse and a window wide enough for two panes.
   const splitRoom = () => { try { return (!_PANE || !_DUAL) && _PANE !== 2 && window.innerWidth >= 900 && window.matchMedia('(pointer: fine)').matches; } catch (e) { return false; } };
   const [canSplit, setCanSplit] = useState(splitRoom);
+  // A phone-sized screen: the top bar shows its tabs as icons (the left bar's), centred.
+  const [iconHead, setIconHead] = useState(() => window.innerWidth < 700);
+  useEffect(() => { const f = () => setIconHead(window.innerWidth < 700); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f); }, []);
   useEffect(() => {
     if (_PANE) return;
     const f = () => setCanSplit(splitRoom());
@@ -11287,8 +11458,8 @@ function App() {
     syncingRef.current = true;
     if (!silent) { setSyncing(true); setSyncNote(null); }
     try {
-      const [words, texts] = await Promise.all([
-        storageCompareCount(WORDS_KEY), storageCompareCount(LIBRARY_KEY),
+      const [words, texts, zh] = await Promise.all([
+        storageCompareCount(WORDS_KEY), storageCompareCount(LIBRARY_KEY), storageCompareCount(ZH_WORDS_KEY),
       ]);
       const describe = (label, c) => {
         const r = c.remoteN == null ? 0 : c.remoteN;
@@ -11296,21 +11467,22 @@ function App() {
         const dir = c.localN > r ? 'this device ahead' : 'cloud ahead';
         return `${label}: ${c.localN} here / ${r} in cloud (${dir})`;
       };
-      const w = describe('Words', words);
+      const w = describe('Japanese words', words);
+      const z = describe('Chinese words', zh);
       const t = describe('Saved texts', texts);
-      const differs = !!(w || t);
+      const differs = !!(w || z || t);
       setSyncMismatch(differs);
       if (!silent) {
         if (!differs) {
-          setSyncNote({ match: true, text: `In sync: ${words.localN} words, ${texts.localN} saved texts.` });
+          setSyncNote({ match: true, text: `In sync: ${words.localN} Japanese words, ${zh.localN} Chinese words, ${texts.localN} saved texts.` });
         } else {
-          const anyLocalAhead = (words.localN > (words.remoteN||0)) || (texts.localN > (texts.remoteN||0));
-          const anyCloudAhead = (words.localN < (words.remoteN||0)) || (texts.localN < (texts.remoteN||0));
+          const anyLocalAhead = (words.localN > (words.remoteN||0)) || (texts.localN > (texts.remoteN||0)) || (zh.localN > (zh.remoteN||0));
+          const anyCloudAhead = (words.localN < (words.remoteN||0)) || (texts.localN < (texts.remoteN||0)) || (zh.localN < (zh.remoteN||0));
           let hint = '';
           if (anyLocalAhead && !anyCloudAhead) hint = 'Tap Upload to send this device up.';
           else if (anyCloudAhead && !anyLocalAhead) hint = 'Tap Download to get the cloud copy.';
           else hint = 'Each side has unique changes - use "+ Add list" to merge instead.';
-          setSyncNote({ diff: true, lines: [w, t].filter(Boolean), hint });
+          setSyncNote({ diff: true, lines: [w, z, t].filter(Boolean), hint });
         }
       }
     } finally { syncingRef.current = false; if (!silent) setSyncing(false); }
@@ -11905,24 +12077,26 @@ function App() {
     // (Not in a book chapter, which has its own bars: see "in-chapter" in the styles.)
     !railOn && React.createElement('div', { className:'apphead', style:{ background:C.header, color:bestText(C.header), padding:'12px 14px',
       position:'sticky', top:0, zIndex:50, transform: headHidden ? 'translateY(-110%)' : 'none', transition:'transform .18s ease',
-      display:'flex', alignItems:'center', justifyContent:'flex-end', gap:8, flexWrap:'wrap' }},
+      display:'flex', alignItems:'center', justifyContent: iconHead ? 'center' : 'flex-end', gap:8, flexWrap:'wrap', ...(iconHead ? { padding:'7px 14px' } : {}) }},
       // Wide screens: open a second pane beside this one (in the main pane: back to one).
       (canSplit || (_PANE === 1 && _DUAL)) && React.createElement('button', { onClick: _PANE === 1 ? splitClose : splitOpen,
         title: _PANE === 1 ? 'Back to one pane' : 'Two panes side by side', 'aria-label': _PANE === 1 ? 'Back to one pane' : 'Two panes side by side',
         style:{ marginRight:'auto', padding:'6px 7px', borderRadius:6, border:'none', cursor:'pointer', color:bestText(C.header), display:'flex',
           background: _PANE === 1 ? (bestText(C.header)==='white'?'rgba(255,255,255,0.2)':'rgba(0,0,0,0.12)') : 'transparent' } },
         React.createElement(SplitIcon, { size: 15 })),
-      React.createElement('div', { style:{ display:'flex', gap:1, flexWrap:'wrap', justifyContent:'flex-end' } },
+      React.createElement('div', { style:{ display:'flex', gap: iconHead ? 12 : 1, flexWrap:'wrap', justifyContent: iconHead ? 'center' : 'flex-end' } },
         [['study','Study'],['words','Words'],['texts','Texts'],['books','Books'],['kanji','Dictionary'],['account','⚙']].map(([m,label])=> {
           // Texts and Books are the two halves of the reading screen, each with its own tab.
           const isRead = m==='texts' || m==='books';
           const on = isRead ? (mode==='read' && readTab===m) : mode===m;
-          return React.createElement('button', { key:m, onClick:()=> m==='account' ? setShowAccount(true) : isRead ? (setReadTab(m), setMode('read')) : setMode(m), style:{
+          return React.createElement('button', { key:m, onClick:()=> m==='account' ? setShowAccount(true) : isRead ? (setReadTab(m), setMode('read')) : setMode(m),
+            title: iconHead ? (m==='account' ? 'Settings' : label) : undefined, 'aria-label': iconHead ? (m==='account' ? 'Settings' : label) : undefined, style:{
             padding:'6px 7px', borderRadius:6, border:'none', position:'relative',
+            ...(iconHead ? { width:36, height:34, padding:0, borderRadius:8, display:'flex', alignItems:'center', justifyContent:'center' } : {}),
             background:on? (bestText(C.header)==='white'?'rgba(255,255,255,0.2)':'rgba(0,0,0,0.12)') :'transparent',
             color: (m==='account' && syncMismatch) ? '#e0a030' : bestText(C.header),
             fontSize:12, cursor:'pointer', whiteSpace:'nowrap' }},
-            label,
+            iconHead ? React.createElement(RailIcon, { name: m, size: 20 }) : label,
             (m==='account' && syncMismatch) && React.createElement('span', { style:{
               position:'absolute', top:2, right:1, width:8, height:8, borderRadius:'50%',
               background:'#e0a030', border:`1.5px solid ${C.header}` } })
@@ -12022,7 +12196,8 @@ function App() {
     ),
     (mode==='words' || mode==='read' || mode==='kanji') && React.createElement(BackToTop, null),
     _POP && React.createElement(PopLights, null),
-    React.createElement(CharDockHost, null)
+    React.createElement(CharDockHost, null),
+    React.createElement(NamePopHost, null)
   );
 }
 
