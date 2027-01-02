@@ -2961,8 +2961,8 @@ function useWidePanelRoom(ref, on, noRoom) {
 // The text moves aside for them, and gets narrower when moving is not enough. Nothing is
 // remembered: a chapter always starts with its panels along the bottom.
 const DOCK_W = 340, DOCK_RESERVE = DOCK_W + 16 + 20, DOCK_MIN_TEXT = 610;   // (reserve = the panel, its edge margin, a gap)
-let _dock = { word: null, help: null, char: null };   // for each panel: 'left' | 'right' | null (not docked). char: the character panel (below)
-const _dockH = { word: 0, help: 0, char: 0 };         // how tall each docked panel is now (0 = not there)
+let _dock = { word: null, help: null, char: null, name: null };   // for each panel: 'left' | 'right' | null (not docked). char: the character panel, name: a book character's (below)
+const _dockH = { word: 0, help: 0, char: 0, name: 0 };         // how tall each docked panel is now (0 = not there)
 let _chapWide = null;             // the open chapter's "where is the text": () => ({ left, width }) | null
 let _chapCardEl = null;           // the open chapter's text card (the element)
 let _chapCloseZh = null;          // closes the open chapter's word panel (Chinese or Japanese)
@@ -2972,7 +2972,7 @@ let _helpCloseBottom = null;      // closes the helper's panel when it is the on
 function dockPlan(d) {
   const card = _chapCardEl && _chapCardEl(), main = card && card.closest('.app-main');
   if (!main || !_chapWide) return null;                                    // only in the wide book view
-  const L = d.word === 'left' || d.help === 'left' || d.char === 'left', R = d.word === 'right' || d.help === 'right' || d.char === 'right';
+  const L = ['word', 'help', 'char', 'name'].some(k => d[k] === 'left'), R = ['word', 'help', 'char', 'name'].some(k => d[k] === 'right');
   const vw = document.documentElement.clientWidth;
   const full = Math.min(parseFloat(getComputedStyle(main).maxWidth) || 900, vw), left0 = (vw - full) / 2;   // as it sits with no panel
   const limL = L ? DOCK_RESERVE : 0, limR = R ? vw - DOCK_RESERVE - 14 : vw;   // (14: the paragraph buttons reach past the content)
@@ -2984,6 +2984,7 @@ function dockPlan(d) {
 function dockApply() {
   let plan = dockPlan(_dock);
   // No room any more (the window got narrower): the character panel closes, the others go back to the bottom, the helper's first.
+  if (!plan && _dock.name) { _dock = { ..._dock, name: null }; _nameDock = null; plan = dockPlan(_dock); }
   if (!plan && _dock.char) { _dock = { ..._dock, char: null }; _charDock = null; plan = dockPlan(_dock); }
   if (!plan && _dock.help) { _dock = { ..._dock, help: null }; plan = dockPlan(_dock); }
   if (!plan && _dock.word) { _dock = { ..._dock, word: null }; plan = dockPlan(_dock); }
@@ -3017,7 +3018,7 @@ const _dockKeep = { word: false, help: false };
 const DOCK_AUTO_SHARE = 0.8;
 function dockAutoSide(who) {
   if (_dock[who] || _dockKeep[who]) return null;
-  const bare = dockPlan({ word: null, help: null, char: null });
+  const bare = dockPlan({ word: null, help: null, char: null, name: null });
   if (!bare) return null;
   const vw = document.documentElement.clientWidth, full = vw - bare.ml - bare.mr;
   const other = who === 'word' ? _dock.help : _dock.word;
@@ -3033,11 +3034,11 @@ function dockAuto(who) { const side = dockAutoSide(who || 'word'); if (side) doc
 function useDockAuto(on, who) { React.useLayoutEffect(() => { if (on) dockAuto(who || 'word'); }, [on]); }
 function dockReset() {
   _dockKeep.word = false; _dockKeep.help = false;
-  _charDock = null;
-  if (!_dock.word && !_dock.help && !_dock.char) return;
-  _dock = { word: null, help: null, char: null }; dockApply(); dockTell();
+  _charDock = null; _nameDock = null;
+  if (!_dock.word && !_dock.help && !_dock.char && !_dock.name) return;
+  _dock = { word: null, help: null, char: null, name: null }; dockApply(); dockTell();
 }
-window.addEventListener('resize', () => { if (_dock.word || _dock.help || _dock.char) { const was = _dock; dockApply(); if (_dock !== was) window.dispatchEvent(new Event('kanji-dock')); } });
+window.addEventListener('resize', () => { if (_dock.word || _dock.help || _dock.char || _dock.name) { const was = _dock; dockApply(); if (_dock !== was) window.dispatchEvent(new Event('kanji-dock')); } });
 function useDockTick() {
   const [, tick] = React.useState(0);
   React.useEffect(() => {
@@ -3065,7 +3066,7 @@ function useDockHeight(ref, who, on) {
 // it needs and the other the rest; when both are long, each gets half and scrolls inside.
 function dockStack(who) {
   // (Top to bottom on a shared side: the word panel, the character panel, the helper's. Two at most.)
-  const order = ['word', 'char', 'help'];
+  const order = ['word', 'char', 'name', 'help'];
   const H = window.innerHeight - 128, gap = 12, half = Math.floor((H - gap) / 2);
   const other = _dock[who] ? order.find(k => k !== who && _dock[k] === _dock[who] && _dockH[k] > 0) : null;
   if (!other) return { top: 64, maxH: H };
@@ -3090,7 +3091,7 @@ function DockHandle({ who }) {
     const vw = window.innerWidth, vh = window.innerHeight;
     if (x < vw * 0.22) return dockCan(who, 'left') ? 'left' : null;
     if (x > vw * 0.78) return dockCan(who, 'right') ? 'right' : null;
-    return (mine && who !== 'char' && y > vh * 0.62) ? 'bottom' : null;
+    return (mine && who !== 'char' && who !== 'name' && y > vh * 0.62) ? 'bottom' : null;
   };
   const down = (e) => { if (e.pointerType === 'touch') return; e.preventDefault(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} setDrag({ x: e.clientX, y: e.clientY }); };
   const move = (e) => { if (drag) setDrag({ x: e.clientX, y: e.clientY }); };
@@ -3098,7 +3099,7 @@ function DockHandle({ who }) {
     if (!drag) return;
     const z = zoneAt(e.clientX, e.clientY);
     setDrag(null);
-    if (z === 'left' || z === 'right') { dockSet(who, z); if (who === 'char') { try { localStorage.setItem(CHAR_SIDE_KEY, z); } catch (err) {} } }
+    if (z === 'left' || z === 'right') { dockSet(who, z); if (who === 'char' || who === 'name') { try { localStorage.setItem(who === 'char' ? CHAR_SIDE_KEY : NAME_SIDE_KEY, z); } catch (err) {} } }
     else if (z === 'bottom') {
       // Back along the bottom: one panel there at a time, so it takes the place of the other.
       if (who === 'help') { if (!_dock.word && _chapCloseZh) _chapCloseZh(); } else if (_helpCloseBottom) _helpCloseBottom();
@@ -3127,7 +3128,7 @@ function DockHandle({ who }) {
     drag && [
       dockCan(who, 'left') && zone('left', 'Left of the text', { top: 64, bottom: 64, ...sideZone('left') }),
       dockCan(who, 'right') && zone('right', 'Right of the text', { top: 64, bottom: 64, ...sideZone('right') }),
-      (mine && who !== 'char') && zone('bottom', 'Back to the bottom', { left: '30%', right: '30%', bottom: 12, height: 70 })
+      (mine && who !== 'char' && who !== 'name') && zone('bottom', 'Back to the bottom', { left: '30%', right: '30%', bottom: 12, height: 70 })
     ]);
 }
 // -- The character panel (beside the text, where the word panel is docked there) -----------
@@ -3741,7 +3742,71 @@ function jaWithNames(tokens) {
 }
 // The small box a tapped name opens.
 let _namePop = null;
-function namePopOpen(v) { _namePop = v; window.dispatchEvent(new Event('kanji-namepop')); }
+function NameBody({ v }) {
+  return React.createElement(React.Fragment, null,
+    React.createElement('div', { lang: v.zh ? 'zh-Hans' : 'ja', style: { fontSize: 30, fontWeight: 700, color: C.ink, lineHeight: 1.2, paddingRight: 28 } }, v.name),
+    v.reading && React.createElement('div', { style: { fontSize: 16, fontWeight: 600, color: C.labelC, marginTop: 4 } }, v.reading),
+    React.createElement('div', { style: { fontSize: 11, color: nameColor(v.zh), letterSpacing: 1, marginTop: 10, textTransform: 'uppercase' } }, 'Character'),
+    React.createElement('div', { style: { fontSize: 13, color: C.muted, marginTop: 3 } }, 'A name in this book.'),
+    React.createElement(NameChars, { name: v.name, zh: v.zh }));
+}
+function NameDockHost() {
+  useDockTick();
+  const ref = React.useRef(null);
+  const on = !!(_nameDock && _dock.name);
+  useDockHeight(ref, 'name', on);
+  if (!on) return null;
+  return React.createElement('div', { className: 'wp-dock name-dock', style: { position: 'fixed', inset: 0, zIndex: 317, ...dockOuter('name') } },
+    React.createElement('div', { ref, style: { background: C.panel, borderRadius: 14, padding: 20, overflowY: 'auto', ...dockBox('name') } },
+      React.createElement(DockHandle, { who: 'name' }),
+      React.createElement('div', { style: { position: 'relative' } },
+        React.createElement('button', { onClick: nameDockClose, title: 'Close', 'aria-label': 'Close',
+          style: { position: 'absolute', top: -21, right: -5, background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted, zIndex: 1 } }, '✕'),
+        React.createElement(NameBody, { v: _nameDock }))));
+}
+// Beside the text when there is room there (a panel of its own, like the word's, the
+// character's and the helper's: the next name takes its place; two panels a side at most),
+// otherwise a small box over the page.
+const NAME_SIDE_KEY = 'kanji-dock-name-side';
+let _nameDock = null;
+function nameDockShow(v) {
+  if (!_dock.name) {
+    let saved = null; try { saved = localStorage.getItem(NAME_SIDE_KEY); } catch (e) {}
+    const side = [saved, _dock.word, 'right', 'left'].filter((x, i, a) => (x === 'left' || x === 'right') && a.indexOf(x) === i).find(sd => dockCan('name', sd));
+    if (!side) return false;
+    _nameDock = v; dockSet('name', side);
+  } else { _nameDock = v; window.dispatchEvent(new Event('kanji-dock')); }
+  return true;
+}
+function nameDockClose() { _nameDock = null; dockSet('name', null); window.dispatchEvent(new Event('kanji-dock')); }
+function namePopOpen(v) {
+  if (v && nameDockShow(v)) return;
+  // (The small box: it takes the place of the word that was open, whose panel closes and which is no longer marked.)
+  if (v) { try { if (_chapCloseZh) _chapCloseZh(); } catch (e) {} document.querySelectorAll('.tw-cur').forEach(el => el.classList.remove('tw-cur')); }
+  _namePop = v; window.dispatchEvent(new Event('kanji-namepop'));
+}
+// Under a name: each of its characters with its own reading and meaning.
+function NameChars({ name, zh }) {
+  const chars = [...new Set([...name])];
+  const [ja, setJa] = React.useState({});
+  React.useEffect(() => {
+    if (zh) return;
+    let alive = true;
+    chars.forEach(async (ch) => { try { const info = await fetchKanjiInfo(ch); if (alive && info) setJa(o => ({ ...o, [ch]: info })); } catch (e) {} });
+    return () => { alive = false; };
+  }, [name, zh]);
+  const rows = chars.map(ch => {
+    if (zh) { const e = _cedictEntry(ch); return { ch, rd: (e && e.pinyin) || '', mean: (e && e.defs && e.defs.length) ? e.defs.slice(0, 3).join('; ') : '' }; }
+    const i = ja[ch]; return { ch, rd: i ? [...(i.kun_readings || []).slice(0, 2), ...(i.on_readings || []).slice(0, 2)].join('、') : '', mean: (i && i.meanings) ? i.meanings.slice(0, 3).join(', ') : '' };
+  }).filter(r => r.rd || r.mean);
+  if (!rows.length) return null;
+  return React.createElement('div', { style: { marginTop: 12, paddingTop: 10, borderTop: `1px solid ${C.line}`, display: 'flex', flexDirection: 'column', gap: 8 } },
+    rows.map(r => React.createElement('div', { key: r.ch },
+      React.createElement('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
+        React.createElement('span', { lang: zh ? 'zh-Hans' : 'ja', style: { fontSize: 18, fontWeight: 700, color: C.ink } }, r.ch),
+        r.rd && React.createElement('span', { style: { fontSize: 13, color: C.muted } }, r.rd)),
+      r.mean && React.createElement('div', { style: { fontSize: 14, color: C.ink, lineHeight: 1.45, overflowWrap: 'anywhere' } }, r.mean))));
+}
 function NamePopHost() {
   const [, tick] = React.useState(0);
   React.useEffect(() => { const f = () => tick(n => n + 1); window.addEventListener('kanji-namepop', f); return () => window.removeEventListener('kanji-namepop', f); }, []);
@@ -3750,12 +3815,9 @@ function NamePopHost() {
   const v = _namePop, close = () => namePopOpen(null);
   return React.createElement('div', { onClick: close, className: 'name-pop',
     style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 330, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 } },
-    React.createElement('div', { onClick: e => e.stopPropagation(), style: { background: C.panel, borderRadius: 14, padding: '18px 20px 20px', width: '100%', maxWidth: 300, boxSizing: 'border-box', position: 'relative' } },
+    React.createElement('div', { onClick: e => e.stopPropagation(), style: { background: C.panel, borderRadius: 14, padding: '18px 20px 20px', width: '100%', maxWidth: 320, maxHeight: '80vh', overflowY: 'auto', boxSizing: 'border-box', position: 'relative' } },
       React.createElement('button', { onClick: close, title: 'Close', 'aria-label': 'Close', style: { position: 'absolute', top: 10, right: 12, background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', color: C.muted } }, '✕'),
-      React.createElement('div', { lang: v.zh ? 'zh-Hans' : 'ja', style: { fontSize: 30, fontWeight: 700, color: C.ink, lineHeight: 1.2, paddingRight: 28 } }, v.name),
-      v.reading && React.createElement('div', { style: { fontSize: 16, fontWeight: 600, color: C.labelC, marginTop: 4 } }, v.reading),
-      React.createElement('div', { style: { fontSize: 11, color: nameColor(v.zh), letterSpacing: 1, marginTop: 10, textTransform: 'uppercase' } }, 'Character'),
-      React.createElement('div', { style: { fontSize: 13, color: C.muted, marginTop: 3 } }, 'A name in this book.')));
+      React.createElement(NameBody, { v })));
 }
 // The list behind the person icon: add a name (and, if the characters' usual reading is not
 // right, its reading), or take one out.
@@ -11716,6 +11778,13 @@ function App() {
   useBack(!!editWordTarget, () => setEditWordTarget(null));
   useBack(!!pairSheet, () => setPairSheet(null));
   useBack(!!showAccount, () => setShowAccount(false));
+  const accountFrom = useRef(null);
+  React.useLayoutEffect(() => {
+    if (showAccount) { accountFrom.current = window.scrollY; window.scrollTo(0, 0); }
+    else if (accountFrom.current != null) { const y = accountFrom.current; accountFrom.current = null; let moved = false; const stop = () => { moved = true; };
+      window.addEventListener('wheel', stop, { once: true, passive: true }); window.addEventListener('touchmove', stop, { once: true, passive: true });
+      [0, 120, 400, 900, 1600].forEach(ms => setTimeout(() => { if (!moved && Math.abs(window.scrollY - y) > 2) window.scrollTo(0, y); }, ms)); }
+  }, [showAccount]);
   // ...and, when nothing is, return to the tab you were on before.
   const tabKey = mode === 'read' ? readTab : mode;
   // Each screen's own scroll position (Books and the Dictionary keep theirs inside).
@@ -12197,7 +12266,8 @@ function App() {
     (mode==='words' || mode==='read' || mode==='kanji') && React.createElement(BackToTop, null),
     _POP && React.createElement(PopLights, null),
     React.createElement(CharDockHost, null),
-    React.createElement(NamePopHost, null)
+    React.createElement(NamePopHost, null),
+    React.createElement(NameDockHost, null)
   );
 }
 
